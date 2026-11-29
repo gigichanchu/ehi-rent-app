@@ -75,6 +75,13 @@ table.fixed{table-layout:fixed}
 .money{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 .rate{font-family:var(--f-mono);font-variant-numeric:tabular-nums;white-space:nowrap}
 .formfoot{display:flex;flex-direction:column;gap:8px;position:sticky;bottom:-16px;background:var(--surface);padding:10px 0 2px;border-top:1px solid var(--line)}
+.todos{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.todo{display:flex;flex-direction:column;gap:3px;text-align:left;border:1px solid var(--line);border-left:4px solid var(--accent);background:var(--surface);border-radius:var(--r);padding:12px 14px;cursor:pointer;font:inherit;color:var(--fg)}
+.todo span{font-size:13px;color:var(--muted)}
+.todo.warn{border-left-color:var(--warn)}
+tr.late td:first-child{box-shadow:inset 4px 0 0 var(--bad)} .todo.bad{border-left-color:var(--bad)}
+.todo:hover{background:var(--sunk)}
+.sendrow .btn{min-width:96px;justify-content:center}
 .danger{border:1px solid var(--bad);border-radius:var(--r);padding:16px;display:flex;flex-direction:column;gap:12px;background:var(--surface)}
 h1,h2,h3{font-family:var(--f-display);letter-spacing:-.01em;margin:0;text-wrap:balance}
 h1{font-size:26px} h2{font-size:20px} h3{font-size:16px}
@@ -244,6 +251,9 @@ const canBill = () => ["superadmin","admin","staff"].includes(role());
 const canExpense = () => ["superadmin","admin","accounting"].includes(role());
 const canDeposit = () => ["superadmin","admin"].includes(role());
 const rateText = t => `${peso(t.rate)} / ${PLAN_UNIT[t.plan]||"period"}`;
+/* Contract is per month. Daily rent = contract ÷ 30, fixed every day. Weekly = 7 days of that. */
+const rateFromContract = (c,plan) => plan==="daily"?r2(c/30):plan==="weekly"?r2(c/30*7):r2(c);
+const contractText = t => Number(t.contract_monthly)>0 ? `${peso(t.contract_monthly)} / month contract` : "";
 
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true,3000); }
 function showDialog(html){ $("#dlgBody").innerHTML=html; if(!$("#dlg").open) $("#dlg").showModal(); }
@@ -321,6 +331,15 @@ function viewChangePw(forced){
 }
 $("#chgPw").onclick = () => viewChangePw(false);
 $("#logout").onclick = async () => { if(S.channel) sb.removeChannel(S.channel); await sb.auth.signOut(); location.reload(); };
+const uid = () => (window.crypto&&crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10)+"-"+Math.random().toString(36).slice(2,10);
+async function fnCall(name, body){
+  const headers = { "Content-Type":"application/json", apikey:SUPABASE_KEY };
+  const { data:{ session } } = await sb.auth.getSession(); if(session) headers.Authorization = "Bearer "+session.access_token;
+  const res = await fetch(SUPABASE_URL+"/functions/v1/"+name,{ method:"POST", headers, body:JSON.stringify(body) });
+  let j={}; try{ j=await res.json(); }catch(e){}
+  if(!res.ok || j.error) throw new Error(j.error || "Request failed");
+  return j;
+}
 async function adminCall(body){
   const headers = { "Content-Type":"application/json", apikey:SUPABASE_KEY };
   const { data:{ session } } = await sb.auth.getSession(); if(session) headers.Authorization = "Bearer "+session.access_token;
@@ -386,6 +405,22 @@ function rentStatus(tid, upto=todayPH()){
   const unpaid=starts.filter(d=>!cov(d)); const checking=starts.filter(d=>cov(d)==="pending");
   return { starts, unpaid, checking, rate:Number(t.rate||0), amount:r2(unpaid.length*Number(t.rate||0)) };
 }
+/* Rent is late when a period is still unpaid after its start date plus the grace days in Settings */
+function lateInfo(tid){
+  const t=T(tid); if(!t.active) return {n:0,amount:0,since:null};
+  const g=Number(S.settings.grace_days||0), today=todayPH();
+  const late=rentStatus(tid).unpaid.filter(d=>addDays(d,g)<today);
+  return { n:late.length, amount:r2(late.length*Number(t.rate||0)), since:late[0]||null };
+}
+const lateText = (tid,L) => `${L.n} ${PLAN_UNIT[T(tid).plan]||"period"}${L.n>1?"s":""} late`;
+function reminderMessage(tid){
+  const t=T(tid), L=lateInfo(tid), d=tenantDue(tid); const acc=(S.settings.accounts||[]).filter(a=>a.number).map(a=>`${a.channel} ${a.number}${a.name?` (${a.name})`:""}`);
+  return [`Hi ${t.full_name||""}, this is a friendly reminder from ${String(S.settings.company||"EHI").replace(/\.$/,"")}.`,``,
+    L.n?`Your rent for stall ${t.stall_no} is ${lateText(tid,L)}, unpaid since ${fmtDate(L.since)}. Late rent: ${peso(L.amount)}.`:`Your rent for stall ${t.stall_no} is due.`,
+    `Total balance today: ${peso(d.total)}.`,``,
+    acc.length?`Please pay to ${acc.join(", ")}, or to our collector.`:`Please pay our collector or send it online.`,
+    `Use your code ${t.code} as the reference. If you already paid, please send us your receipt. Thank you!`].join("\n");
+}
 function currentPeriod(tid, day=todayPH()){ const s=periodStarts(T(tid), day); return s.length?s[s.length-1]:null; }
 function nextDue(tid){
   const t=T(tid); if(!t.rent_start) return todayPH(); const cov=coverOf(tid);
@@ -402,7 +437,21 @@ function catBalance(tid, cat){
 function depositHeld(tid){
   const paid=S.payments.filter(p=>p.tenant_id===tid && p.category==="deposit" && p.status==="verified").reduce((s,p)=>s+paidAmt(p),0);
   const out=S.moves.filter(m=>m.tenant_id===tid).reduce((s,m)=>s+Number(m.amount),0);
-  return r2(paid-out);
+  const applied=S.payments.filter(p=>p.tenant_id===tid && p.channel==="Deposit" && p.status!=="rejected").reduce((s,p)=>s+Number(p.amount),0);
+  return r2(paid-out-applied);
+}
+/* Move-out: deposit held, less unpaid bills up to the move-out date, = refund */
+function settlement(tid, outDate){
+  const t=T(tid); const held=depositHeld(tid);
+  const rs=rentStatus(tid, outDate); const unpaidRent=rs.unpaid.filter(d=>d<=outDate);
+  const cats=[["electricity","Electricity"],["water","Water"],["other","Other charges"],["vat","VAT"]].map(([k,l])=>({k,l,due:catBalance(tid,k).due})).filter(x=>x.due>0);
+  const rentAmt=r2(unpaidRent.length*Number(t.rate||0));
+  const owed=r2(rentAmt+cats.reduce((s,c)=>s+c.due,0));
+  let left=held; const apply=[];
+  if(unpaidRent.length && Number(t.rate)>0){ const n=Math.min(unpaidRent.length, Math.floor(left/Number(t.rate)+1e-9)); if(n>0){ apply.push({category:"rent",amount:r2(n*Number(t.rate)),periods:n,cover_from:unpaidRent[0]}); left=r2(left-n*Number(t.rate)); } }
+  for(const c of cats){ if(left<=0) break; const a=r2(Math.min(left,c.due)); apply.push({category:c.k,amount:a,periods:1,cover_from:null}); left=r2(left-a); }
+  const applied=r2(held-left);
+  return { held, unpaidRent, rentAmt, cats, owed, applied, refund:left, stillOwed:r2(Math.max(0,owed-applied)), apply };
 }
 function tenantDue(tid){
   const rent=rentStatus(tid); const e=catBalance(tid,"electricity"), w=catBalance(tid,"water"), d=catBalance(tid,"deposit"), o=catBalance(tid,"other"), v=catBalance(tid,"vat");
@@ -508,7 +557,7 @@ async function savePayment(e, tid, office){
     if(online){ const dup=S.payments.find(p=>p.channel===chan && p.status!=="rejected" && (p.ref_no||"").trim()===$("#pRef").value.trim()); if(dup) throw new Error(`This ${chan} reference number is already recorded for ${tName(dup.tenant_id)}.`); }
     let receipt_path=null; const f=$("#pFile");
     if(f && f.files[0]){ const file=f.files[0]; const ext=(file.name.split(".").pop()||"jpg").toLowerCase().replace(/[^a-z0-9]/g,"");
-      receipt_path=`${tid}/${crypto.randomUUID()}.${ext}`;
+      receipt_path=`${tid}/${uid()}.${ext}`;
       const { error } = await sb.storage.from("receipts").upload(receipt_path, file, { contentType:file.type||"image/jpeg" });
       if(error){ receipt_path=null; if(online) throw new Error("The receipt did not upload. Check your connection and try again."); toast("Receipt upload failed. Saving without it."); } }
     const row={ tenant_id:tid, category:cat, amount:Number($("#pAmt").value), channel:chan, ref_no:$("#pRef").value.trim()||null,
@@ -516,10 +565,11 @@ async function savePayment(e, tid, office){
       paid_at:toISO($("#pAt").value), note:$("#pNote").value.trim()||null, receipt_path };
     if(chan==="Check"){ row.check_no=$("#pChkNo").value.trim(); row.check_bank=$("#pChkBank").value.trim(); row.check_date=$("#pChkDate").value||null; }
     if(office && chan==="Cash") row.status="verified";
-    const { error } = await sb.from("payments").insert(row);
+    const { data:ins, error } = await sb.from("payments").insert(row).select("id").single();
     if(error) throw error;
+    if(!office && ins && ins.id) fnCall("notify-payment",{payment_id:ins.id}).catch(()=>{});
     for(const k in keep) delete keep[k];
-    toast(office?(chan==="Cash"?"Cash payment saved and verified":"Payment saved. It is in the Verify queue."):"Payment submitted. Status: for checking");
+    toast(office?(chan==="Cash"?"Cash payment saved and verified":"Payment saved. It is in the Verify queue."):"Payment sent to EHI. Status: for checking");
     await loadAll(); if(!office) S.tab="statement"; draw();
     if(office && chan==="Cash"){ const p=S.payments.filter(x=>x.tenant_id===tid).sort((a,b)=>(b.created_at||"").localeCompare(a.created_at||""))[0]; if(p) sendDialog(tid,"Send payment confirmation","Payment received",paymentMessage(p)); }
   }catch(err){ toast(errMsg(err)); btn.disabled=false; btn.textContent=label; }
@@ -530,10 +580,11 @@ function duesHTML(tid){
   const d=tenantDue(tid), t=T(tid);
   const line=(label,sub,amt,state)=>`<div class="due"><div><b>${label}</b><div class="small muted">${sub}</div></div><div style="text-align:right"><b class="num" style="color:${amt>0?"var(--bad)":"var(--ok)"}">${peso(amt)}</b>${state?`<div class="small muted">${state}</div>`:""}</div></div>`;
   return `<div class="dues">
+    ${(()=>{ const L=lateInfo(tid); return L.n?`<div class="due" style="background:var(--bad-soft,#fde8e8)"><b style="color:var(--bad)">Rent ${lateText(tid,L)}, unpaid since ${fmtDate(L.since)}</b><b class="num" style="color:var(--bad)">${peso(L.amount)}</b></div>`:""; })()}
     ${line(`Rent · ${PLAN[t.plan]||""}`, d.rent.unpaid.length?`${d.rent.unpaid.length} unpaid ${PLAN_UNIT[t.plan]}${d.rent.unpaid.length>1?"s":""} · next to pay ${fmtDate(nextDue(tid))}`:`Paid up · next ${fmtDate(nextDue(tid))}`, d.rent.amount, d.rent.checking.length?`${d.rent.checking.length} for checking`:"")}
     ${line("Electricity", d.e.charged?`Billed ${peso(d.e.charged)} · paid ${peso(d.e.paid)}`:"No bill yet", d.e.due, d.e.pending?`${peso(d.e.pending)} for checking`:"")}
     ${line("Water", d.w.charged?`Billed ${peso(d.w.charged)} · paid ${peso(d.w.paid)}`:"No bill yet", d.w.due, d.w.pending?`${peso(d.w.pending)} for checking`:"")}
-    ${d.d.charged?line("Security deposit", `Required ${peso(d.d.charged)} · held ${peso(depositHeld(tid))}`, d.d.due, d.d.pending?`${peso(d.d.pending)} for checking`:""):""}
+    ${d.d.charged?line("Security deposit", `Required ${peso(d.d.charged)} · held ${peso(depositHeld(tid))}${depositHeld(tid)>0&&t.active?` · refund if moving out today: ${peso(settlement(tid,todayPH()).refund)}`:""}`, d.d.due, d.d.pending?`${peso(d.d.pending)} for checking`:""):""}
     ${d.v.charged?line("VAT on invoices", `Billed ${peso(d.v.charged)} · paid ${peso(d.v.paid)}`, d.v.due, d.v.pending?`${peso(d.v.pending)} for checking`:""):""}
     ${d.o.charged?line("Other charges", `Billed ${peso(d.o.charged)}`, d.o.due, d.o.pending?`${peso(d.o.pending)} for checking`:""):""}
     <div class="due" style="background:var(--sunk)"><b>Total balance</b><b class="num" style="font-size:18px">${peso(d.total)}</b></div>
@@ -543,6 +594,7 @@ function vPay(){
   const tid=S.me.tenant_id, t=T(tid); if(!t.id){ app.innerHTML=`<div class="empty">Your stall record is not linked. Contact EHI.</div>`; return; }
   const acc=(S.settings.accounts||[]).filter(a=>a.number||a.name);
   app.innerHTML = `
+  ${(()=>{ const L=lateInfo(tid); return L.n?`<div class="err"><b>Your rent is ${lateText(tid,L)}</b>, unpaid since ${fmtDate(L.since)}. Please pay ${peso(L.amount)} today. If you already paid, submit your receipt below.</div>`:""; })()}
   <div class="spread"><div><h1>Hi, ${esc(t.full_name.split(" ")[0])}</h1><div class="muted">${esc(t.store_name||"")} · Stall ${esc(t.stall_no)} · Your code <span class="code">${esc(t.code)}</span></div></div></div>
   ${duesHTML(tid)}
   <div class="paybox">
@@ -556,6 +608,35 @@ function vPay(){
   </div>`;
   restoreForms(); wirePayForm(false);
 }
+/* Payments received from one tenant, verified only, by week, month, and year */
+function paySummary(tid, year){
+  const ok=S.payments.filter(p=>p.tenant_id===tid && p.status==="verified");
+  const pen=S.payments.filter(p=>p.tenant_id===tid && p.status==="pending");
+  const t0=todayPH(), ws=weekStart(t0), ms=monthStart(t0), ys=t0.slice(0,4)+"-01-01";
+  const tot=(a,from,to)=>r2(a.filter(p=>{ const d=phDate(p.paid_at); return d>=from && d<=to; }).reduce((s,p)=>s+paidAmt(p),0));
+  const cols=[["rent","Rent"],["electricity","Electricity"],["water","Water"],["other","Other, VAT"],["deposit","Deposit"]];
+  const colOf=p=>p.category==="vat"?"other":p.category;
+  const months=[...Array(12)].map((_,i)=>`${year}-${String(i+1).padStart(2,"0")}`);
+  const rows=months.map(m=>{ const a=ok.filter(p=>phDate(p.paid_at).slice(0,7)===m); const r={m,n:a.length,total:r2(a.reduce((s,p)=>s+paidAmt(p),0))}; cols.forEach(([k])=>r[k]=r2(a.filter(p=>colOf(p)===k).reduce((s,p)=>s+paidAmt(p),0))); return r; });
+  const yr={n:rows.reduce((s,r)=>s+r.n,0),total:r2(rows.reduce((s,r)=>s+r.total,0))}; cols.forEach(([k])=>yr[k]=r2(rows.reduce((s,r)=>s+r[k],0)));
+  const years=[...new Set(ok.map(p=>phDate(p.paid_at).slice(0,4)).concat([t0.slice(0,4)]))].sort().reverse();
+  return { week:tot(ok,ws,addDays(ws,6)), month:tot(ok,ms,monthEnd(ms)), year:tot(ok,ys,t0.slice(0,4)+"-12-31"), all:r2(ok.reduce((s,p)=>s+paidAmt(p),0)), pending:r2(pen.reduce((s,p)=>s+paidAmt(p),0)), ws, ms, rows, yr, cols, years };
+}
+function summaryHTML(tid, year){
+  year=String(year||todayPH().slice(0,4)); const X=paySummary(tid,year);
+  const m=v=>v?peso(v):'<span class="muted">–</span>';
+  return `<section class="panel" id="sum-${tid}"><div class="spread"><h3>Payment summary</h3><label class="no-print">Year<select data-sumyear="${tid}">${X.years.map(y=>`<option ${y===year?"selected":""}>${y}</option>`).join("")}</select></label></div>
+    <div class="stats">
+      <div class="stat ok"><div class="k">This week</div><div class="v">${peso(X.week)}</div><div class="s">From ${fmtDate(X.ws)}</div></div>
+      <div class="stat ok"><div class="k">This month</div><div class="v">${peso(X.month)}</div><div class="s">${fmtMonth(X.ms.slice(0,7))}</div></div>
+      <div class="stat ok"><div class="k">This year</div><div class="v">${peso(X.year)}</div><div class="s">${todayPH().slice(0,4)}</div></div>
+      ${X.pending?`<div class="stat warn"><div class="k">Still for checking</div><div class="v">${peso(X.pending)}</div><div class="s">Not counted yet</div></div>`:""}
+    </div>
+    <div class="tbl"><table class="lookup"><thead><tr><th>${year}</th>${X.cols.map(([,l])=>`<th class="r">${l}</th>`).join("")}<th class="r">Total paid</th></tr></thead><tbody>
+    ${X.rows.filter(r=>r.m<=todayPH().slice(0,7)).map(r=>`<tr${r.n?"":' style="opacity:.55"'}><td>${fmtMonth(r.m)}</td>${X.cols.map(([k])=>`<td class="money">${m(r[k])}</td>`).join("")}<td class="money"><b>${m(r.total)}</b></td></tr>`).join("")}
+    </tbody><tfoot><tr><td>Year ${year}</td>${X.cols.map(([k])=>`<td class="money">${peso(X.yr[k])}</td>`).join("")}<td class="money">${peso(X.yr.total)}</td></tr></tfoot></table></div>
+    <p class="small muted">Verified payments only, by the date paid.</p></section>`;
+}
 function statementHTML(tid){
   const t=T(tid); const pays=S.payments.filter(p=>p.tenant_id===tid);
   const ch=S.charges.filter(c=>c.tenant_id===tid).sort((a,b)=>(b.bill_date||"").localeCompare(a.bill_date||""));
@@ -564,6 +645,7 @@ function statementHTML(tid){
   const recent=rs.starts.slice(-12).reverse();
   return `
   ${duesHTML(tid)}
+  ${summaryHTML(tid)}
   <section class="panel"><h3>Rent, last ${recent.length} ${PLAN_UNIT[t.plan]||"period"}s</h3>
     ${recent.length?`<div class="tbl"><table><thead><tr><th>Period</th><th class="r">Amount</th><th>Status</th></tr></thead><tbody>
     ${recent.map(d=>`<tr><td>${periodLabel(t,d)}</td><td class="r num">${peso(t.rate)}</td><td>${rentPill(cov(d))}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">Rent starts on ${fmtDate(t.rent_start)}.</div>`}
@@ -584,36 +666,57 @@ function vMyStatement(){ const tid=S.me.tenant_id; app.innerHTML=`<div class="sp
 function vProfile(){
   const t=T(S.me.tenant_id);
   app.innerHTML = `<h1>My details</h1><div class="panel" style="max-width:680px"><div class="grid2">
-  ${[["Tenant code",t.code],["Full name",t.full_name],["Store name",t.store_name],["Stall number",t.stall_no],["Mobile",t.mobile],["Email",t.email],["Messenger",t.messenger],["Address",t.address],["Rent plan",`${PLAN[t.plan]} · ${rateText(t)}`],["Rent starts",fmtDate(t.rent_start)],["Security deposit",peso(t.deposit_amount)],["Username","@"+S.me.username]].map(([k,v])=>`<div><div class="small muted">${k}</div><div>${esc(v||"–")}</div></div>`).join("")}
+  ${[["Tenant code",t.code],["Full name",t.full_name],["Store name",t.store_name],["Stall number",t.stall_no],["Mobile",t.mobile],["Email",t.email],["Messenger",t.messenger],["Address",t.address],["Rent plan",`${PLAN[t.plan]} · ${rateText(t)}`],["Contract price",Number(t.contract_monthly)>0?`${peso(t.contract_monthly)} per month`:""],["Rent starts",fmtDate(t.rent_start)],["Security deposit",peso(t.deposit_amount)],["Username","@"+S.me.username]].map(([k,v])=>`<div><div class="small muted">${k}</div><div>${esc(v||"–")}</div></div>`).join("")}
   </div><p class="small muted">Contact the EHI office to change your details or plan.</p></div>`;
+}
+
+/* ===== Office: what to do next, per role ===== */
+function todoHTML(){
+  const r=role(); const pend=S.payments.filter(p=>p.status==="pending"); const hand=S.payments.filter(isOnHand); const late=hand.filter(isLate);
+  const handAmt=hand.reduce((s,p)=>s+Number(p.amount),0); const items=[];
+  const add=(go,title,sub,tone)=>items.push(`<button class="todo ${tone||""}" type="button" data-go="${go}"><b>${title}</b><span>${sub}</span></button>`);
+  const lateT=activeTenants().filter(x=>lateInfo(x.id).n);
+  if(lateT.length) items.push(`<button class="todo bad" type="button" data-dashf="late"><b>Collect from ${lateT.length} late stall${lateT.length>1?"s":""}</b><span>${peso(lateT.reduce((s,x)=>s+lateInfo(x.id).amount,0))} late rent. Tap for the list.</span></button>`);
+  if(canBill()) add("record","Record a payment","Cash, check, GCash, or bank");
+  if(pend.length) add("verify",`Verify ${pend.length} payment${pend.length>1?"s":""}`,`${peso(pend.reduce((s,p)=>s+Number(p.amount),0))} waiting. Check against the bank.`,"warn");
+  if(hand.length) add("deposits",`Deposit ${peso(handAmt)}`,late.length?`${late.length} late. Deposit today.`:"Cash and checks on hand","" + (late.length?"bad":"warn"));
+  if(isManager()){ const st=S.settings; const miss=[!(st.accounts||[]).some(a=>a.number)&&"GCash or bank account",!st.qr_path&&"QR code",!st.notify_email&&"alert email"].filter(Boolean);
+    if(miss.length) add("settings","Finish settings",`Add ${miss.join(", ")}`,"warn");
+    if(!activeTenants().length) add("tenants","Add your tenants","No active tenants yet","warn"); }
+  if(canExpense() && r!=="admin" && r!=="superadmin") add("invoices","VAT invoices",`${S.invoices.filter(i=>String(i.issued_on).slice(0,7)===todayPH().slice(0,7)).length} this month`);
+  if(canExpense()) add("reports","Reports","Daily, monthly, yearly, VAT");
+  return items.length?`<section class="todos no-print" aria-label="What to do next">${items.join("")}</section>`:"";
 }
 
 /* ===== Office: today ===== */
 function vToday(){
   const t=todayPH(); const ps=S.payments.filter(p=>phDate(p.paid_at)===t && p.status!=="rejected");
   const sum=a=>a.reduce((s,p)=>s+paidAmt(p),0); const ten=activeTenants();
-  const rows=ten.map(x=>{ const cp=currentPeriod(x.id,t); const st=cp?coverOf(x.id)(cp):"none"; return {x,cp,st,d:tenantDue(x.id)}; });
+  const rows=ten.map(x=>{ const cp=currentPeriod(x.id,t); const st=cp?coverOf(x.id)(cp):"none"; return {x,cp,st,d:tenantDue(x.id),L:lateInfo(x.id)}; }).sort((a,b)=>b.L.n-a.L.n||(a.x.stall_no||"").localeCompare(b.x.stall_no||"",undefined,{numeric:true}));
+  const lateRows=rows.filter(r=>r.L.n);
   const unpaid=rows.filter(r=>r.cp && !r.st);
   const totalDue=rows.reduce((s,r)=>s+r.d.total,0);
   const f=S.dashF||"all";
-  const shown=rows.filter(r=>f==="all"||(f==="unpaid"?(r.cp&&!r.st)||r.d.total>0:(r.st&&r.d.total===0)));
+  const shown=rows.filter(r=>f==="all"||(f==="late"?r.L.n>0:f==="unpaid"?(r.cp&&!r.st)||r.d.total>0:(r.st&&r.d.total===0)));
   const todays=ps.slice().sort((a,b)=>b.paid_at.localeCompare(a.paid_at));
   const m=v=>v?peso(v):'<span class="muted">–</span>';
-  app.innerHTML = `
+  app.innerHTML = `${todoHTML()}
   <div class="spread"><div><h1>Dashboard</h1><div class="small muted">${fmtDate(t)} · updates live</div></div><div class="row no-print"><button class="btn" data-go="verify" type="button">Verify queue</button>${canBill()?`<button class="btn primary" data-go="record" type="button">Record payment</button>`:""}</div></div>
   <div class="stats">
     <div class="stat ok"><div class="k">Verified today</div><div class="v">${peso(sum(ps.filter(p=>p.status==="verified")))}</div><div class="s">${ps.filter(p=>p.status==="verified").length} payments</div></div>
     <div class="stat warn"><div class="k">For checking</div><div class="v">${peso(sum(S.payments.filter(p=>p.status==="pending")))}</div><div class="s">${S.payments.filter(p=>p.status==="pending").length} in queue</div></div>
-    <div class="stat ${unpaid.length?"bad":"ok"}"><div class="k">Rent unpaid today</div><div class="v">${unpaid.length} of ${rows.filter(r=>r.cp).length}</div><div class="s">stalls</div></div>
+    <div class="stat ${lateRows.length?"bad":"ok"}"><div class="k">Late stalls</div><div class="v">${lateRows.length} of ${rows.length}</div><div class="s">${lateRows.length?`${peso(lateRows.reduce((s,r)=>s+r.L.amount,0))} late rent`:"Everyone is on time"}</div></div>
+    <div class="stat ${unpaid.length?"warn":"ok"}"><div class="k">Rent unpaid today</div><div class="v">${unpaid.length} of ${rows.filter(r=>r.cp).length}</div><div class="s">stalls</div></div>
     <div class="stat ${S.payments.some(isOnHand)?"warn":"ok"}"><div class="k">Cash and checks on hand</div><div class="v">${peso(S.payments.filter(isOnHand).reduce((s,p)=>s+Number(p.amount),0))}</div><div class="s">Not yet deposited</div></div>
     <div class="stat ${totalDue?"bad":"ok"}"><div class="k">All balances</div><div class="v">${peso(totalDue)}</div><div class="s">Rent, water, light, other</div></div>
   </div>
   <section class="panel"><div class="spread"><h2>Stalls</h2>
-    <div class="toolbar no-print"><div class="seg" role="group" aria-label="Show">${[["all","All"],["unpaid","With balance"],["paid","Paid up"]].map(([k,l])=>`<button type="button" data-dashf="${k}" aria-pressed="${f===k}">${l}</button>`).join("")}</div>
+    <div class="toolbar no-print"><div class="seg" role="group" aria-label="Show">${[["all","All"],["late",`Late (${lateRows.length})`],["unpaid","With balance"],["paid","Paid up"]].map(([k,l])=>`<button type="button" data-dashf="${k}" aria-pressed="${f===k}">${l}</button>`).join("")}</div>
+    ${lateRows.length?`<button class="btn sm" id="dlLate" type="button">Late list (Excel)</button>`:""}
     <input type="search" id="dashQ" placeholder="Search name, stall, or code" value="${esc(S.dashQ||"")}" aria-label="Search stalls"></div></div>
   ${rows.length?`<div class="tbl"><table class="fixed lookup" id="dashTbl"><colgroup><col style="width:80px"><col><col style="width:175px"><col style="width:130px"><col style="width:100px"><col style="width:120px"><col style="width:120px"><col style="width:130px"></colgroup>
   <thead><tr><th>Stall</th><th>Tenant</th><th>Rent</th><th>Today</th><th class="r">Unpaid</th><th class="r">Rent due</th><th class="r">Water & light</th><th class="r">Total due</th></tr></thead><tbody>
-  ${shown.map(({x,cp,st,d})=>`<tr class="click" data-stmt="${x.id}" data-q="${esc((x.full_name+" "+(x.store_name||"")+" "+x.stall_no+" "+x.code).toLowerCase())}"><td><b>${esc(x.stall_no)}</b><div class="sub"><span class="code">${esc(x.code)}</span></div></td><td><b>${esc(x.full_name)}</b><div class="sub">${esc(x.store_name||"")}</div></td><td><span class="rate">${rateText(x)}</span><div class="sub">${PLAN[x.plan]}</div></td><td>${cp?rentPill(st):'<span class="pill mute">Not started</span>'}</td><td class="money">${d.rent.unpaid.length?`${d.rent.unpaid.length} ${PLAN_UNIT[x.plan]}${d.rent.unpaid.length>1?"s":""}`:'<span class="muted">–</span>'}</td><td class="money">${m(d.rent.amount)}</td><td class="money">${m(d.e.due+d.w.due)}</td><td class="money"><b>${m(d.total)}</b></td></tr>`).join("")||`<tr><td colspan="8" class="muted">No stalls match.</td></tr>`}
+  ${shown.map(({x,cp,st,d,L})=>`<tr class="click${L.n?" late":""}" data-stmt="${x.id}" data-q="${esc((x.full_name+" "+(x.store_name||"")+" "+x.stall_no+" "+x.code).toLowerCase())}"><td><b>${esc(x.stall_no)}</b><div class="sub"><span class="code">${esc(x.code)}</span></div></td><td><b>${esc(x.full_name)}</b><div class="sub">${esc(x.store_name||"")}</div></td><td><span class="rate">${rateText(x)}</span><div class="sub">${contractText(x)||PLAN[x.plan]}</div></td><td>${L.n?`<span class="pill bad">${lateText(x.id,L)}</span><div style="margin-top:4px"><button class="btn sm" data-remind="${x.id}" type="button">Remind</button></div>`:cp?(st?rentPill(st):'<span class="pill warn">Due today</span>'):'<span class="pill mute">Not started</span>'}</td><td class="money">${d.rent.unpaid.length?`${d.rent.unpaid.length} ${PLAN_UNIT[x.plan]}${d.rent.unpaid.length>1?"s":""}`:'<span class="muted">–</span>'}</td><td class="money">${m(d.rent.amount)}</td><td class="money">${m(d.e.due+d.w.due)}</td><td class="money"><b>${m(d.total)}</b></td></tr>`).join("")||`<tr><td colspan="8" class="muted">No stalls match.</td></tr>`}
   </tbody><tfoot><tr><td colspan="5">Total, ${shown.length} stall${shown.length===1?"":"s"}</td><td class="money">${peso(shown.reduce((s,r)=>s+r.d.rent.amount,0))}</td><td class="money">${peso(shown.reduce((s,r)=>s+r.d.e.due+r.d.w.due,0))}</td><td class="money">${peso(shown.reduce((s,r)=>s+r.d.total,0))}</td></tr></tfoot></table></div><p class="small muted">Tap a stall to open the statement.</p>`:`<div class="empty">No tenants yet. ${isManager()?"Add them in Tenants.":""}</div>`}
   </section>
   <section class="panel"><h2>Today's payments</h2>
@@ -621,7 +724,8 @@ function vToday(){
   ${todays.map(p=>`<tr class="click" data-stmt="${p.tenant_id}"><td class="num" style="white-space:nowrap">${new Date(p.paid_at).toLocaleTimeString("en-PH",{hour:"numeric",minute:"2-digit",timeZone:"Asia/Manila"})}</td><td><b>${esc(tName(p.tenant_id))}</b><div class="sub">Stall ${esc(tStall(p.tenant_id))}</div></td><td class="small">${coverText(p)}</td><td>${esc(p.channel)}<div class="sub num">${esc(p.ref_no||"")}</div></td><td class="money">${peso(paidAmt(p))}</td><td>${statusPill(p.status)}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments yet today.</div>`}
   </section>`;
   const q=$("#dashQ"); if(q){ const run=()=>{ S.dashQ=q.value; const v=q.value.trim().toLowerCase(); app.querySelectorAll("#dashTbl tbody tr[data-q]").forEach(tr=>tr.hidden=!!v&&!tr.dataset.q.includes(v)); }; q.oninput=run; run(); }
-  app.querySelectorAll("[data-dashf]").forEach(b=>b.onclick=()=>{ S.dashF=b.dataset.dashf; draw(); });
+  app.querySelectorAll("[data-dashf]").forEach(b=>b.onclick=()=>{ S.dashF=b.dataset.dashf; draw(); if(b.closest(".todos")) $("#dashTbl")&&$("#dashTbl").scrollIntoView({block:"start"}); });
+  const dl=$("#dlLate"); if(dl) dl.onclick=()=>xlsx(`EHI-late-list-${t}.xlsx`,{"Late":[["Stall","Code","Tenant","Store","Mobile","Plan","Rate","Late periods","Late since","Late rent","Total balance","Collector note"]].concat(lateRows.map(r=>[r.x.stall_no,r.x.code,r.x.full_name,r.x.store_name||"",r.x.mobile||"",PLAN[r.x.plan],Number(r.x.rate),r.L.n,r.L.since,r.L.amount,r.d.total,""]))});
 }
 
 /* ===== Office: verify ===== */
@@ -775,16 +879,31 @@ function vInvoices(){
 
 /* ===== Messages to tenants ===== */
 function sendDialog(tid, title, subject, body, onSent){
-  const t=T(tid); const handle=String(t.messenger||"").trim().replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com|messenger\.com\/t)\//i,"").replace(/^@/,"");
-  showDialog(`<h3>${esc(title)}</h3><p class="small muted">To ${esc(t.full_name)} ${t.mobile?`· ${esc(t.mobile)}`:""}</p>
-    <textarea id="msgText" rows="7" style="margin-top:10px">${esc(body)}</textarea>
-    <div class="row" style="margin-top:10px">
-      <button class="btn primary" type="button" id="msgCopy">Copy message</button>
-      ${handle?`<a class="btn" id="msgFb" href="https://m.me/${encodeURIComponent(handle)}" target="_blank" rel="noopener">Open Messenger</a>`:`<span class="small muted">No Messenger name on file</span>`}
-      ${t.email?`<a class="btn" id="msgMail" href="mailto:${encodeURIComponent(t.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}">Email</a>`:`<span class="small muted">No email on file</span>`}
-    </div><p class="small muted" style="margin-top:8px">For Messenger, copy first, then paste in the chat.</p>`);
-  $("#msgCopy").onclick=async()=>{ try{ await navigator.clipboard.writeText($("#msgText").value); toast("Copied"); }catch(e){ $("#msgText").select(); toast("Press Ctrl+C or Copy"); } if(onSent) onSent("Messenger"); };
-  const mail=$("#msgMail"); if(mail) mail.onclick=()=>{ if(onSent) onSent("Email"); };
+  const t=T(tid); const handle=String(t.messenger||"").trim().replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com|messenger\.com\/t)\//i,"").replace(/^@/,"").replace(/\/$/,"");
+  const digits=String(t.mobile||"").replace(/\D/g,""); const intl=digits.startsWith("63")?digits:digits.startsWith("0")?"63"+digits.slice(1):digits.length===10?"63"+digits:digits;
+  const btn=(id,label,href)=>href?`<a class="btn" id="${id}" href="${href}" target="_blank" rel="noopener">${label}</a>`:"";
+  showDialog(`<h3>${esc(title)}</h3><p class="small muted">To ${esc(t.full_name)}${t.mobile?` · ${esc(t.mobile)}`:""}${t.email?` · ${esc(t.email)}`:""}</p>
+    <textarea id="msgText" rows="8" style="margin-top:10px">${esc(body)}</textarea>
+    <p class="small muted" style="margin-top:8px">Pick how to send. The message is copied first, so you paste it if the app does not fill it in.</p>
+    <div class="row sendrow" style="margin-top:6px">
+      ${navigator.share?`<button class="btn primary" type="button" id="msgShare">Share…</button>`:""}
+      ${btn("msgFb","Messenger",handle?`https://m.me/${encodeURIComponent(handle)}`:"")}
+      <a class="btn" id="msgViber" href="viber://forward?text=${encodeURIComponent(body)}">Viber</a>
+      ${btn("msgWa","WhatsApp",intl?`https://wa.me/${intl}?text=${encodeURIComponent(body)}`:"")}
+      ${digits?`<a class="btn" id="msgSms" href="sms:${esc(t.mobile.replace(/[^\d+]/g,""))}?body=${encodeURIComponent(body)}">Text (SMS)</a>`:""}
+      ${t.email?`<a class="btn" id="msgMail" href="mailto:${encodeURIComponent(t.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}">Email</a>`:""}
+      <button class="btn" type="button" id="msgCopy">Copy only</button>
+    </div>
+    ${!handle||!t.email||!digits?`<p class="small muted" style="margin-top:8px">Missing ${[!handle&&"Messenger name",!digits&&"mobile number",!t.email&&"email"].filter(Boolean).join(", ")}. Add ${!handle&&!digits&&!t.email?"them":"it"} in Edit tenant.</p>`:""}`);
+  const text=()=>$("#msgText").value;
+  const copy=async()=>{ try{ await navigator.clipboard.writeText(text()); return true; }catch(e){ $("#msgText").select(); return false; } };
+  const mark=via=>{ if(onSent) onSent(via); };
+  const sh=$("#msgShare"); if(sh) sh.onclick=async()=>{ try{ await navigator.share({title:subject,text:text()}); mark("Shared"); }catch(e){} };
+  $("#msgCopy").onclick=async()=>{ toast(await copy()?"Copied. Paste it in any chat app.":"Press Ctrl+C to copy"); mark("Copied"); };
+  const links=[["msgFb","Messenger",null],["msgViber","Viber",v=>`viber://forward?text=${encodeURIComponent(v)}`],["msgWa","WhatsApp",v=>`https://wa.me/${intl}?text=${encodeURIComponent(v)}`],
+    ["msgSms","SMS",v=>`sms:${String(t.mobile||"").replace(/[^\d+]/g,"")}?body=${encodeURIComponent(v)}`],["msgMail","Email",v=>`mailto:${encodeURIComponent(t.email||"")}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(v)}`]];
+  links.forEach(([id,via])=>{ const a=$("#"+id); if(a) a.onclick=()=>{ copy(); mark(via); }; });
+  $("#msgText").oninput=()=>links.forEach(([id,,mk])=>{ const a=$("#"+id); if(a&&mk) a.href=mk(text()); });
 }
 function paymentMessage(p){
   const t=T(p.tenant_id);
@@ -815,7 +934,7 @@ function vTenants(){
   <input type="search" id="tQ" placeholder="Search name, store, stall, code, mobile" value="${esc(S.tQ||"")}" aria-label="Search tenants"></div>
   <div class="tbl"><table class="fixed lookup" id="tTbl"><colgroup><col style="width:80px"><col><col style="width:130px"><col style="width:175px"><col style="width:120px"><col style="width:120px"><col style="width:130px"><col style="width:130px"></colgroup>
   <thead><tr><th>Stall</th><th>Tenant</th><th>Mobile</th><th>Rent</th><th>Water / Light</th><th class="r">Deposit held</th><th class="r">Balance</th><th>Login</th></tr></thead><tbody>
-  ${shown.map(t=>{ const l=loginOf(t.id); return `<tr class="click" data-stmt="${t.id}" data-q="${esc([t.full_name,t.store_name,t.stall_no,t.code,t.mobile].join(" ").toLowerCase())}" style="${t.active?"":"opacity:.6"}"><td><b>${esc(t.stall_no)}</b><div class="sub"><span class="code">${esc(t.code)}</span></div></td><td><b>${esc(t.full_name)}</b><div class="sub">${esc(t.store_name||"")}${t.active?"":" · Inactive"}</div></td><td class="num small">${esc(t.mobile||"–")}</td><td><span class="rate">${rateText(t)}</span><div class="sub">${PLAN[t.plan]}</div></td><td class="small">${wm[t.water_mode]} / ${wm[t.electric_mode]}</td><td class="money">${peso(depositHeld(t.id))}</td><td class="money">${t.active?peso(tenantDue(t.id).total):'<span class="muted">Inactive</span>'}</td><td>${l?`<span class="pill ${l.active?"ok":"mute"}">@${esc(l.username)}</span>`:'<span class="pill mute">None</span>'}</td></tr>`; }).join("")||`<tr><td colspan="8" class="muted">No ${f==="all"?"":f+" "}tenants.</td></tr>`}
+  ${shown.map(t=>{ const l=loginOf(t.id); return `<tr class="click" data-stmt="${t.id}" data-q="${esc([t.full_name,t.store_name,t.stall_no,t.code,t.mobile].join(" ").toLowerCase())}" style="${t.active?"":"opacity:.6"}"><td><b>${esc(t.stall_no)}</b><div class="sub"><span class="code">${esc(t.code)}</span></div></td><td><b>${esc(t.full_name)}</b><div class="sub">${esc(t.store_name||"")}${t.active?"":" · Inactive"}</div></td><td class="num small">${esc(t.mobile||"–")}</td><td><span class="rate">${rateText(t)}</span><div class="sub">${contractText(t)||PLAN[t.plan]}</div></td><td class="small">${wm[t.water_mode]} / ${wm[t.electric_mode]}</td><td class="money">${peso(depositHeld(t.id))}${t.active&&catBalance(t.id,"deposit").due?`<div class="sub" style="color:var(--bad)">${peso(catBalance(t.id,"deposit").due)} unpaid</div>`:""}</td><td class="money">${t.active?peso(tenantDue(t.id).total):'<span class="muted">Inactive</span>'}${t.active&&lateInfo(t.id).n?`<div><span class="pill bad">${lateText(t.id,lateInfo(t.id))}</span></div>`:""}</td><td>${l?`<span class="pill ${l.active?"ok":"mute"}">@${esc(l.username)}</span>`:'<span class="pill mute">None</span>'}</td></tr>`; }).join("")||`<tr><td colspan="8" class="muted">No ${f==="all"?"":f+" "}tenants.</td></tr>`}
   </tbody></table></div>`;
   const a=$("#addT"); if(a) a.onclick=()=>tenantForm(null);
   app.querySelectorAll("[data-tf]").forEach(b=>b.onclick=()=>{ S.tF=b.dataset.tf; draw(); });
@@ -824,7 +943,7 @@ function vTenants(){
 function openStatement(tid){
   const t=T(tid);
   showDialog(`<div class="spread"><div><h2>${esc(t.full_name)}</h2><div class="muted small"><span class="code">${esc(t.code)}</span> · Stall ${esc(t.stall_no)} · ${esc(t.store_name||"")} · ${esc(t.mobile||"")} · <span class="rate">${rateText(t)}</span>${t.active?"":' · <span class="pill mute">Inactive</span>'}</div></div>
-    <div class="row">${canBill()?`<button class="btn sm" data-recfor="${tid}" type="button">Record payment</button>`:""}${isManager()?`<button class="btn sm" data-edit-t="${tid}" type="button">Edit tenant</button>`:""}${isManager()?`<button class="btn sm bad" data-delten="${tid}" type="button">Delete tenant</button>`:""}${canDeposit()&&depositHeld(tid)>0?`<button class="btn sm" data-depmove="${tid}" type="button">Refund or forfeit deposit</button>`:""}<button class="btn sm" data-dlstmt="${tid}" type="button">Excel</button><button class="btn sm" data-prstmt="${tid}" type="button">Print</button><button class="btn sm primary" data-sendstmt="${tid}" type="button">Send to tenant</button></div></div>
+    <div class="row">${canBill()?`<button class="btn sm" data-recfor="${tid}" type="button">Record payment</button>`:""}${isManager()?`<button class="btn sm" data-edit-t="${tid}" type="button">Edit tenant</button>`:""}${isManager()?`<button class="btn sm bad" data-delten="${tid}" type="button">Delete tenant</button>`:""}${canDeposit()&&depositHeld(tid)>0?`<button class="btn sm" data-depmove="${tid}" type="button">Move-out and deposit refund</button>`:""}<button class="btn sm" data-dlstmt="${tid}" type="button">Excel</button><button class="btn sm" data-prstmt="${tid}" type="button">Print</button>${lateInfo(tid).n?`<button class="btn sm bad" data-remind="${tid}" type="button">Send reminder</button>`:""}<button class="btn sm primary" data-sendstmt="${tid}" type="button">Send to tenant</button></div></div>
     <div style="display:flex;flex-direction:column;gap:14px;margin-top:12px">${statementHTML(tid)}</div>`);
   hydrateImages($("#dlg"));
 }
@@ -843,12 +962,14 @@ function tenantForm(id){
     <label>Messenger name or link<input id="tFb" value="${esc(t.messenger)}" placeholder="e.g. maria.santos"></label>
   </div>
   <h3>Rent</h3><div class="grid2">
-    <label>Payment plan<select id="tPlan">${Object.entries(PLAN).map(([k,l])=>`<option value="${k}" ${t.plan===k?"selected":""}>${l}</option>`).join("")}</select></label>
+    <label>Contract price per month (₱)<input id="tContract" type="number" min="0" step="0.01" inputmode="decimal" value="${t.contract_monthly!=null?Number(t.contract_monthly).toFixed(2):""}" placeholder="e.g. 30000.00"></label>
+    <label>Payment plan (how often they pay)<select id="tPlan">${Object.entries(PLAN).map(([k,l])=>`<option value="${k}" ${t.plan===k?"selected":""}>${l}</option>`).join("")}</select></label>
     <label>Rent per <span id="tUnit">${PLAN_UNIT[t.plan]}</span> (₱)<input id="tRate" type="number" min="0" step="0.01" required inputmode="decimal" value="${t.rate!=null?Number(t.rate).toFixed(2):""}" placeholder="e.g. 1000.00"></label>
     <label>Rent starts on<input id="tStart" type="date" required value="${esc(t.rent_start)}"></label>
     <label>Move-out date (blank if staying)<input id="tEnd" type="date" value="${esc(t.end_date||"")}"></label>
     <label>Security deposit (₱)<input id="tDep" type="number" min="0" step="0.01" value="${Number(t.deposit_amount||0)}"></label>
   </div>
+  <p class="small muted">Type the monthly contract price and the app fills in the rent. Daily rent is the contract ÷ 30, the same every day: ₱30,000 a month is ₱1,000 a day, so February totals ₱28,000 and a 31-day month ₱31,000. Change the rent per day if the contract says otherwise.</p>
   <p class="small muted">Changing the plan applies to all periods from the rent start date. To change plans mid-way, set a move-out date and add the tenant again with the new plan.</p>
   <h3>Water and light</h3><div class="grid2">
     <label>Electricity${modeSel("tEm",t.electric_mode)}</label><label>Electricity fixed amount (₱)<input id="tEf" type="number" min="0" step="0.01" value="${Number(t.electric_fixed||0)}"></label>
@@ -857,8 +978,11 @@ function tenantForm(id){
   ${id?`<label class="check"><input type="checkbox" id="tActive" ${t.active?"checked":""}> Active tenant</label>`:`<label class="check"><input type="checkbox" id="tLogin" checked> Create a login for this tenant</label>
   <div class="grid2" id="tLoginBox"><label>Username<input id="tUser" autocapitalize="none"></label><label>Temporary password (6+)<input id="tPass" minlength="6" autocomplete="new-password"></label></div>`}
   <div class="formfoot"><div id="tErr"></div><div class="row"><button class="btn primary" type="submit" id="tSave">Save tenant</button><span class="small muted" id="tRateHint"></span></div></div></form>`);
-  const rh=()=>{ const v=Number($("#tRate").value)||0; $("#tRateHint").textContent=v?`Rent: ${peso(v)} / ${PLAN_UNIT[$("#tPlan").value]}`:""; }; $("#tRate").oninput=rh; rh();
-  $("#tPlan").onchange=()=>{ $("#tUnit").textContent=PLAN_UNIT[$("#tPlan").value]; rh(); };
+  const rh=()=>{ const v=Number($("#tRate").value)||0, c=Number($("#tContract").value)||0, pl=$("#tPlan").value;
+    $("#tRateHint").textContent=v?`Rent: ${peso(v)} / ${PLAN_UNIT[pl]}${c?` · contract ${peso(c)} / month`:""}${pl==="daily"?` · ${peso(v*30)} in 30 days`:""}`:""; };
+  const fromC=()=>{ const c=Number($("#tContract").value)||0; if(c>0) $("#tRate").value=rateFromContract(c,$("#tPlan").value).toFixed(2); rh(); };
+  $("#tContract").oninput=fromC; $("#tRate").oninput=rh; rh();
+  $("#tPlan").onchange=()=>{ $("#tUnit").textContent=PLAN_UNIT[$("#tPlan").value]; fromC(); };
   let createdId=null;
   if(!id){ $("#tName").oninput=()=>{ if(!$("#tUser").dataset.touched) $("#tUser").value=suggestUser($("#tName").value); };
     $("#tUser").oninput=()=>$("#tUser").dataset.touched="1"; $("#tPass").value=tempPw();
@@ -866,7 +990,7 @@ function tenantForm(id){
   $("#fT").onsubmit=async e=>{ e.preventDefault();
     const btn=$("#tSave"); if(btn.disabled) return; btn.disabled=true; btn.textContent="Saving…"; $("#tErr").innerHTML="";
     const row={ full_name:$("#tName").value.trim(), store_name:$("#tStore").value.trim()||null, stall_no:$("#tStall").value.trim(), mobile:$("#tMobile").value.trim()||null,
-      address:$("#tAddr").value.trim()||null, email:$("#tEmail").value.trim()||null, messenger:$("#tFb").value.trim()||null, plan:$("#tPlan").value, rate:Number($("#tRate").value)||0, rent_start:$("#tStart").value, end_date:$("#tEnd").value||null,
+      address:$("#tAddr").value.trim()||null, email:$("#tEmail").value.trim()||null, messenger:$("#tFb").value.trim()||null, plan:$("#tPlan").value, rate:Number($("#tRate").value)||0, contract_monthly:Number($("#tContract").value)||null, rent_start:$("#tStart").value, end_date:$("#tEnd").value||null,
       deposit_amount:Number($("#tDep").value)||0, electric_mode:$("#tEm").value, electric_fixed:Number($("#tEf").value)||0, water_mode:$("#tWm").value, water_fixed:Number($("#tWf").value)||0 };
     const code=$("#tCode").value.trim(); if(code) row.code=code;
     if(id) row.active=$("#tActive").checked;
@@ -888,6 +1012,36 @@ function tenantForm(id){
       if(!shown){ closeDialog(); toast("Tenant saved"); }
       await refresh();
     }catch(err){ $("#tErr").innerHTML=`<div class="err">${esc(errMsg(err))}</div>`; btn.disabled=false; btn.textContent="Save tenant"; $("#tErr").scrollIntoView({block:"nearest"}); }
+  };
+}
+function settleForm(tid, outDate){
+  const t=T(tid); outDate=outDate||t.end_date||todayPH(); const X=settlement(tid,outDate);
+  const row=(l,v,b,c)=>`<tr><td>${b?`<b>${l}</b>`:l}</td><td class="money"${c?` style="color:${c}"`:""}>${b?`<b>${v}</b>`:v}</td></tr>`;
+  showDialog(`<form id="fSettle" class="panel" style="border:0;padding:0"><h3>Move-out and deposit refund</h3><p class="muted">${esc(t.full_name)} · Stall ${esc(t.stall_no)} · <span class="code">${esc(t.code)}</span></p><div id="sErr"></div>
+    <label style="max-width:240px">Move-out date<input id="sOut" type="date" value="${outDate}" required></label>
+    <div class="tbl"><table class="lookup"><tbody>
+      ${row("Security deposit held",peso(X.held),true)}
+      ${X.unpaidRent.length?row(`Less: unpaid rent, ${X.unpaidRent.length} ${PLAN_UNIT[t.plan]}${X.unpaidRent.length>1?"s":""} from ${fmtDate(X.unpaidRent[0])}`,`(${peso(X.rentAmt)})`):row("Unpaid rent","None")}
+      ${X.cats.map(c=>row(`Less: unpaid ${c.l.toLowerCase()}`,`(${peso(c.due)})`)).join("")}
+      ${row("Deposit used for unpaid bills",`(${peso(X.applied)})`)}
+      ${row("Refund to tenant",peso(X.refund),true,X.refund>0?"var(--ok)":"")}
+      ${X.stillOwed>0?row("Tenant still owes after the deposit",peso(X.stillOwed),true,"var(--bad)"):""}
+    </tbody></table></div>
+    <p class="small muted">Saving applies the deposit to the unpaid bills, marks them paid, records the refund, and sets the tenant inactive from the move-out date. Rent stops counting after the move-out date.</p>
+    <div class="grid2"><label>Note (optional)<input id="sNote" placeholder="e.g. keys returned, stall checked"></label>
+      <label class="check" style="align-self:end"><input type="checkbox" id="sInactive" checked> Mark tenant inactive</label></div>
+    <div class="row"><button class="btn primary" type="submit" id="sBtn">Save move-out${X.refund>0?` and refund ${peso(X.refund)}`:""}</button><button class="btn sm" type="button" id="sManual">Record a refund or forfeit by hand</button></div></form>`);
+  $("#sOut").onchange=e=>{ if(e.target.value) settleForm(tid,e.target.value); };
+  $("#sManual").onclick=()=>depositForm(tid);
+  $("#fSettle").onsubmit=async e=>{ e.preventDefault(); const btn=$("#sBtn"); if(btn.disabled) return; btn.disabled=true; btn.textContent="Saving…";
+    const note=$("#sNote").value.trim(); const od=$("#sOut").value;
+    try{
+      const up=await sb.from("tenants").update({end_date:od, active:!$("#sInactive").checked?true:false}).eq("id",tid); if(up.error) throw up.error;
+      await loadAll(); const Y=settlement(tid,od);
+      for(const a of Y.apply){ const r=await sb.from("payments").insert({tenant_id:tid,category:a.category,amount:a.amount,channel:"Deposit",periods:a.periods,cover_from:a.cover_from,paid_at:toISO(od+"T12:00"),note:"Security deposit applied at move-out"+(note?`. ${note}`:""),status:"verified"}); if(r.error) throw r.error; }
+      if(Y.refund>0){ const r=await sb.from("deposit_moves").insert({tenant_id:tid,kind:"refund",amount:Y.refund,moved_on:od,note:"Refund at move-out"+(note?`. ${note}`:"")}); if(r.error) throw r.error; }
+      await refresh(); openStatement(tid); toast(Y.refund>0?`Move-out saved. Refund ${peso(Y.refund)} to the tenant.`:"Move-out saved");
+    }catch(err){ $("#sErr").innerHTML=`<div class="err">${esc(errMsg(err))}</div>`; btn.disabled=false; btn.textContent="Save move-out"; }
   };
 }
 function depositForm(tid){
@@ -962,7 +1116,7 @@ function vExpenses(){
   $("#eMonth").onchange=e=>{ if(e.target.value){ S.expMonth=e.target.value; draw(); } };
   $("#fExp").onsubmit=async e=>{ e.preventDefault(); const btn=e.target.querySelector("button[type=submit]"); btn.disabled=true;
     let receipt_path=null; const f=$("#xFile");
-    if(f.files[0]){ const file=f.files[0]; receipt_path=`expenses/${crypto.randomUUID()}.${(file.name.split(".").pop()||"jpg").toLowerCase().replace(/[^a-z0-9]/g,"")}`;
+    if(f.files[0]){ const file=f.files[0]; receipt_path=`expenses/${uid()}.${(file.name.split(".").pop()||"jpg").toLowerCase().replace(/[^a-z0-9]/g,"")}`;
       const up=await sb.storage.from("receipts").upload(receipt_path,file,{contentType:file.type||"image/jpeg"}); if(up.error){ receipt_path=null; toast("Receipt upload failed. Saving without it."); } }
     const { error }=await sb.from("expenses").insert({spent_on:$("#xDate").value,category:$("#xCat").value,payee:$("#xPayee").value.trim(),amount:Number($("#xAmt").value),ref_no:$("#xRef").value.trim()||null,note:$("#xNote").value.trim()||null,receipt_path});
     btn.disabled=false; if(error) return toast(errMsg(error)); delete keep.fExp; toast("Expense saved"); refresh(); };
@@ -970,6 +1124,7 @@ function vExpenses(){
 
 /* ===== Office: bank deposits of cash and checks ===== */
 const isOnHand = p => (p.channel==="Cash"||p.channel==="Check") && p.status!=="rejected" && !p.deposited_on;
+const isLate = p => isOnHand(p) && phDate(p.paid_at) < addDays(todayPH(),-1);
 const checkText = p => p.channel==="Check" ? `Check ${p.check_no||""} · ${p.check_bank||""}${p.check_date?` · dated ${fmtDate(p.check_date)}`:""}` : "";
 function vDeposits(){
   const on=S.payments.filter(isOnHand).sort((a,b)=>a.paid_at.localeCompare(b.paid_at));
@@ -978,8 +1133,10 @@ function vDeposits(){
   const dep=S.payments.filter(p=>p.deposited_on); const groups={};
   dep.forEach(p=>{ const k=`${p.deposited_on}|${p.deposit_ref||""}|${p.deposit_bank||""}`; const g=groups[k]=groups[k]||{date:p.deposited_on,ref:p.deposit_ref,bank:p.deposit_bank,by:p.deposited_by,cash:0,chk:0,n:0,ids:[]}; g[p.channel==="Cash"?"cash":"chk"]+=Number(p.amount); g.n++; g.ids.push(p.id); });
   const hist=Object.values(groups).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,60);
-  const banks=(S.settings.accounts||[]).filter(a=>a.name||a.number).map(a=>`${a.channel}${a.number?` ${a.number}`:""}`);
-  app.innerHTML = `<div class="spread"><div><h1>Bank Deposits</h1><div class="small muted">Cash and checks collected at the stalls, until they reach the bank.</div></div><button class="btn no-print" id="dlDep" type="button">Download Excel</button></div>
+  const banks=(S.settings.accounts||[]).filter(a=>(a.name||a.number) && !/gcash|maya/i.test(a.channel||"")).map(a=>`${a.channel}${a.number?` ${a.number}`:""}`);
+  const late=on.filter(isLate);
+  app.innerHTML = `<div class="spread"><div><h1>Bank deposits</h1><div class="small muted">Deposit cash and checks the same day or the next day. Tick what you deposited, pick the date, and save.</div></div><button class="btn no-print" id="dlDep" type="button">Download Excel</button></div>
+  ${late.length?`<div class="err">${late.length} payment${late.length>1?"s":""} worth ${peso(late.reduce((s,p)=>s+Number(p.amount),0))} collected before yesterday ${late.length>1?"are":"is"} still not deposited. Marked Late below.</div>`:""}
   <div class="stats">
     <div class="stat ${cash?"warn":"ok"}"><div class="k">Cash on hand</div><div class="v">${peso(cash)}</div><div class="s">Not yet deposited</div></div>
     <div class="stat ${chk?"warn":"ok"}"><div class="k">Checks on hand</div><div class="v">${peso(chk)}</div><div class="s">${on.filter(p=>p.channel==="Check").length} checks</div></div>
@@ -989,29 +1146,32 @@ function vDeposits(){
   ${Object.entries(byColl).map(([k,c])=>`<tr><td>${esc(k)}</td><td class="r num">${c.n}</td><td class="r num">${peso(c.cash)}</td><td class="r num">${peso(c.chk)}</td><td class="r num"><b>${peso(c.cash+c.chk)}</b></td></tr>`).join("")}</tbody></table></div></section>`:""}
   <form class="panel" id="fDepo"><h3>Record a bank deposit</h3>
   ${on.length?`<div class="tbl"><table><thead><tr><th><input type="checkbox" id="depAll" aria-label="Select all"></th><th>Collected</th><th>Tenant</th><th>Mode</th><th class="r">Amount</th><th>Collected by</th><th>Status</th></tr></thead><tbody>
-  ${on.map(p=>`<tr><td><input type="checkbox" class="depPick" value="${p.id}" data-amt="${Number(p.amount)}" aria-label="Select payment"></td><td>${fmtDT(p.paid_at)}</td><td>${esc(tName(p.tenant_id))} <span class="code">${esc(tCode(p.tenant_id))}</span></td><td>${esc(p.channel)}<div class="small muted">${esc(checkText(p)||p.ref_no||"")}</div></td><td class="r num">${peso(p.amount)}</td><td class="small">${esc(collectorOf(p))}</td><td>${statusPill(p.status)}</td></tr>`).join("")}</tbody></table></div>
+  ${on.map(p=>`<tr><td><input type="checkbox" class="depPick" value="${p.id}" data-amt="${Number(p.amount)}" aria-label="Select payment"></td><td>${fmtDT(p.paid_at)}</td><td>${esc(tName(p.tenant_id))} <span class="code">${esc(tCode(p.tenant_id))}</span></td><td>${esc(p.channel)}<div class="small muted">${esc(checkText(p)||p.ref_no||"")}</div></td><td class="r num">${peso(p.amount)}</td><td class="small">${esc(collectorOf(p))}</td><td>${isLate(p)?'<span class="pill bad">Late</span>':statusPill(p.status)}</td></tr>`).join("")}</tbody></table></div>
   <div class="grid2">
-    <label>Deposit date<input id="dpDate" type="date" value="${todayPH()}" required></label>
-    <label>Bank account<input id="dpBank" list="dpBanks" required placeholder="e.g. BPI 1234-5678"><datalist id="dpBanks">${banks.map(b=>`<option value="${esc(b)}">`).join("")}</datalist></label>
-    <label>Deposit slip no.<input id="dpRef" required></label>
+    <label>Date deposited<input id="dpDate" type="date" value="${todayPH()}" max="${todayPH()}" required>
+      <span class="row" style="margin-top:6px"><button class="btn sm" type="button" data-dpday="0">Today</button><button class="btn sm" type="button" data-dpday="-1">Yesterday</button></span></label>
+    <label>Bank account${banks.length?"":" (optional)"}${banks.length?`<select id="dpBank">${banks.map(b=>`<option>${esc(b)}</option>`).join("")}<option value="">Other or not sure</option></select>`:`<input id="dpBank" placeholder="e.g. BPI">`}</label>
+    <label>Note (optional)<input id="dpRef" placeholder="e.g. deposited by Ana"></label>
   </div>
   <div class="row"><button class="btn primary" type="submit">Mark selected as deposited</button><span class="small">Selected: <b class="num" id="dpSum">${peso(0)}</b></span></div>
   <p class="small muted">Checks stay in the Verify queue until they clear. Mark them verified once the bank credits them.</p>`
   :`<div class="empty">No cash or checks on hand. Everything collected is deposited.</div>`}</form>
   <section class="panel"><h3>Deposit history</h3>
-  ${hist.length?`<div class="tbl"><table><thead><tr><th>Date</th><th>Bank account</th><th>Slip no.</th><th class="r">Payments</th><th class="r">Cash</th><th class="r">Checks</th><th class="r">Total</th><th>By</th><th></th></tr></thead><tbody>
-  ${hist.map(g=>`<tr><td>${fmtDate(g.date)}</td><td>${esc(g.bank)}</td><td class="num">${esc(g.ref)}</td><td class="r num">${g.n}</td><td class="r num">${peso(g.cash)}</td><td class="r num">${peso(g.chk)}</td><td class="r num"><b>${peso(g.cash+g.chk)}</b></td><td class="small">${esc(who(g.by))}</td><td>${canDeposit()?`<button class="btn sm" data-undep="${g.ids.join(",")}" type="button">Undo</button>`:""}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No deposits recorded yet.</div>`}</section>`;
+  ${hist.length?`<div class="tbl"><table><thead><tr><th>Date deposited</th><th>Bank account</th><th>Note</th><th class="r">Payments</th><th class="r">Cash</th><th class="r">Checks</th><th class="r">Total</th><th>By</th><th></th></tr></thead><tbody>
+  ${hist.map(g=>`<tr><td>${fmtDate(g.date)}</td><td>${esc(g.bank||"–")}</td><td class="small">${esc(g.ref||"")}</td><td class="r num">${g.n}</td><td class="r num">${peso(g.cash)}</td><td class="r num">${peso(g.chk)}</td><td class="r num"><b>${peso(g.cash+g.chk)}</b></td><td class="small">${esc(who(g.by))}</td><td>${canDeposit()?`<button class="btn sm" data-undep="${g.ids.join(",")}" type="button">Undo</button>`:""}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No deposits recorded yet.</div>`}</section>`;
   const sumSel=()=>{ let t=0; app.querySelectorAll(".depPick:checked").forEach(c=>t+=Number(c.dataset.amt)); const el=$("#dpSum"); if(el) el.textContent=peso(t); };
   app.querySelectorAll(".depPick").forEach(c=>c.onchange=sumSel);
   const all=$("#depAll"); if(all) all.onchange=()=>{ app.querySelectorAll(".depPick").forEach(c=>c.checked=all.checked); sumSel(); };
-  $("#fDepo").onsubmit=async e=>{ e.preventDefault(); const ids=[...app.querySelectorAll(".depPick:checked")].map(c=>c.value);
-    if(!ids.length) return toast("Tick the payments in this deposit");
-    const { error }=await sb.from("payments").update({deposited_on:$("#dpDate").value,deposit_bank:$("#dpBank").value.trim(),deposit_ref:$("#dpRef").value.trim()}).in("id",ids);
+  app.querySelectorAll("[data-dpday]").forEach(b=>b.onclick=()=>{ $("#dpDate").value=addDays(todayPH(),Number(b.dataset.dpday)); });
+  const fd=$("#fDepo"); if(fd) fd.onsubmit=async e=>{ e.preventDefault(); const ids=[...app.querySelectorAll(".depPick:checked")].map(c=>c.value);
+    if(!ids.length) return toast("Tick the cash and checks you deposited");
+    const btn=e.target.querySelector("button[type=submit]"); if(btn.disabled) return; btn.disabled=true;
+    const { error }=await sb.from("payments").update({deposited_on:$("#dpDate").value,deposit_bank:($("#dpBank").value||"").trim()||null,deposit_ref:$("#dpRef").value.trim()||null}).in("id",ids); btn.disabled=false;
     if(error) return toast(errMsg(error)); for(const k in keep) delete keep[k]; toast(`${ids.length} payment${ids.length>1?"s":""} marked deposited`); refresh(); };
   $("#dlDep").onclick=()=>xlsx(`EHI-bank-deposits-${todayPH()}.xlsx`,{
     "On hand":[["Collected","Code","Tenant","Mode","Check no.","Check bank","Check date","Reference","Amount","Collected by","Status"]].concat(on.map(p=>[fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),p.channel,p.check_no||"",p.check_bank||"",p.check_date||"",p.ref_no||"",Number(p.amount),collectorOf(p),p.status])),
-    "Deposits":[["Deposit date","Bank account","Slip no.","Payments","Cash","Checks","Total","Deposited by"]].concat(Object.values(groups).sort((a,b)=>b.date.localeCompare(a.date)).map(g=>[g.date,g.bank||"",g.ref||"",g.n,r2(g.cash),r2(g.chk),r2(g.cash+g.chk),who(g.by)])),
-    "Deposited items":[["Deposit date","Slip no.","Collected","Code","Tenant","Mode","Check no.","Check bank","Amount","Collected by"]].concat(dep.map(p=>[p.deposited_on,p.deposit_ref||"",fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),p.channel,p.check_no||"",p.check_bank||"",Number(p.amount),collectorOf(p)]))});
+    "Deposits":[["Date deposited","Bank account","Note","Payments","Cash","Checks","Total","Deposited by"]].concat(Object.values(groups).sort((a,b)=>b.date.localeCompare(a.date)).map(g=>[g.date,g.bank||"",g.ref||"",g.n,r2(g.cash),r2(g.chk),r2(g.cash+g.chk),who(g.by)])),
+    "Deposited items":[["Date deposited","Note","Collected","Code","Tenant","Mode","Check no.","Check bank","Amount","Collected by"]].concat(dep.map(p=>[p.deposited_on,p.deposit_ref||"",fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),p.channel,p.check_no||"",p.check_bank||"",Number(p.amount),collectorOf(p)]))});
 }
 
 /* ===== Office: reports ===== */
@@ -1022,6 +1182,28 @@ function repRange(){ const r=S.rep, d=r.date;
   if(r.mode==="quarterly"){ const q=Math.floor((Number(d.slice(5,7))-1)/3); const s=`${d.slice(0,4)}-${String(q*3+1).padStart(2,"0")}-01`; return [s,monthEnd(addMonths(s,2))]; }
   if(r.mode==="yearly") return [`${d.slice(0,4)}-01-01`,`${d.slice(0,4)}-12-31`];
   return r.from<=r.to?[r.from,r.to]:[r.to,r.from]; }
+/* Paid per tenant, by month, for one year. Verified payments, deposits not included. */
+function tenantYear(year){
+  const months=[...Array(12)].map((_,i)=>`${year}-${String(i+1).padStart(2,"0")}`);
+  const ten=Object.values(S.tenants).filter(t=>t.active || S.payments.some(p=>p.tenant_id===t.id && phDate(p.paid_at).startsWith(year))).sort((a,b)=>(a.stall_no||"").localeCompare(b.stall_no||"",undefined,{numeric:true}));
+  const ok=S.payments.filter(p=>p.status==="verified" && p.category!=="deposit" && phDate(p.paid_at).startsWith(year));
+  const rows=ten.map(t=>{ const mine=ok.filter(p=>p.tenant_id===t.id); const m=months.map(mm=>r2(mine.filter(p=>phDate(p.paid_at).slice(0,7)===mm).reduce((s,p)=>s+paidAmt(p),0)));
+    const q=[0,1,2,3].map(i=>r2(m.slice(i*3,i*3+3).reduce((s,v)=>s+v,0))); const rentPaid=r2(mine.filter(p=>p.category==="rent").reduce((s,p)=>s+paidAmt(p),0));
+    const depReq=r2(Number(t.deposit_amount)||0), depHeld=depositHeld(t.id), depDue=t.active?catBalance(t.id,"deposit").due:0;
+    return {t,m,q,y:r2(m.reduce((s,v)=>s+v,0)),rentPaid,contract:Number(t.contract_monthly)||0,bal:t.active?tenantDue(t.id).total:0,depReq,depHeld,depDue}; });
+  const tot={m:months.map((_,i)=>r2(rows.reduce((s,r)=>s+r.m[i],0))),q:[0,1,2,3].map(i=>r2(rows.reduce((s,r)=>s+r.q[i],0))),y:r2(rows.reduce((s,r)=>s+r.y,0)),bal:r2(rows.reduce((s,r)=>s+r.bal,0)),depReq:r2(rows.reduce((s,r)=>s+r.depReq,0)),depHeld:r2(rows.reduce((s,r)=>s+r.depHeld,0)),depDue:r2(rows.reduce((s,r)=>s+r.depDue,0))};
+  return {months,rows,tot};
+}
+function tenantYearHTML(year){
+  const Y=tenantYear(year); const cur=todayPH().slice(0,7); const m=v=>v?peso(v):'<span class="muted">–</span>';
+  const mn=mm=>new Date(mm+"-01T00:00:00Z").toLocaleDateString("en-PH",{month:"short",timeZone:"UTC"});
+  return `<section class="panel"><div class="spread"><h3>Each tenant by month, ${year}</h3><span class="small muted">Amount paid and verified: rent, water, light, VAT, and other. The security deposit shows in its own columns, apart from income.</span></div>
+  ${Y.rows.length?`<div class="tbl"><table class="lookup" style="min-width:2000px"><thead><tr><th>Stall</th><th style="min-width:220px">Tenant</th>${Y.months.map((mm,i)=>`<th class="r">${mn(mm)}</th>${(i+1)%3===0?`<th class="r" style="background:var(--sunk)">Q${(i+1)/3}</th>`:""}`).join("")}<th class="r">Year ${year}</th><th class="r">Balance today</th><th class="r" style="border-left:2px solid var(--line)">Security deposit</th><th class="r">Deposit paid</th><th class="r">Deposit unpaid</th></tr></thead><tbody>
+  ${Y.rows.map(r=>`<tr class="click" data-stmt="${r.t.id}"><td><b>${esc(r.t.stall_no)}</b></td><td><b>${esc(r.t.full_name)}</b><div class="sub">${esc(contractText(r.t)||rateText(r.t))}</div></td>${r.m.map((v,i)=>`<td class="money"${Y.months[i]>cur?' style="opacity:.4"':""}>${m(v)}</td>${(i+1)%3===0?`<td class="money" style="background:var(--sunk)"><b>${m(r.q[(i+1)/3-1])}</b></td>`:""}`).join("")}<td class="money"><b>${peso(r.y)}</b></td><td class="money">${r.bal?`<span style="color:var(--bad)">${peso(r.bal)}</span>`:'<span class="muted">–</span>'}</td><td class="money" style="border-left:2px solid var(--line)">${m(r.depReq)}</td><td class="money">${m(r.depHeld)}</td><td class="money">${r.depDue?`<span style="color:var(--bad)">${peso(r.depDue)}</span>`:'<span class="muted">–</span>'}</td></tr>`).join("")}
+  </tbody><tfoot><tr><td colspan="2">All tenants</td>${Y.tot.m.map((v,i)=>`<td class="money">${peso(v)}</td>${(i+1)%3===0?`<td class="money">${peso(Y.tot.q[(i+1)/3-1])}</td>`:""}`).join("")}<td class="money">${peso(Y.tot.y)}</td><td class="money">${peso(Y.tot.bal)}</td><td class="money" style="border-left:2px solid var(--line)">${peso(Y.tot.depReq)}</td><td class="money">${peso(Y.tot.depHeld)}</td><td class="money">${peso(Y.tot.depDue)}</td></tr></tfoot></table></div>
+  <p class="small muted">Scroll sideways to see all months. Tap a tenant for the full statement.</p>`:`<div class="small muted">No tenants yet.</div>`}</section>`;
+}
+
 /* All figures for a date range, accounting basis */
 function periodFigures(from,to){
   const inR=x=>x>=from&&x<=to; const upto=to<todayPH()?to:todayPH();
@@ -1065,7 +1247,7 @@ function vReports(){
   // collectors
   const coll={}; F.ps.filter(p=>p.status!=="rejected").forEach(p=>{ const pr=S.profiles[p.submitted_by]; const key=pr&&pr.role!=="tenant"?pr.full_name:"Tenant paid online";
     coll[key]=coll[key]||{n:0,amt:0,ver:0,pen:0,hand:0}; const c=coll[key]; c.n++; c.amt+=paidAmt(p); if(p.status==="verified") c.ver+=paidAmt(p); else c.pen+=paidAmt(p); if(isOnHand(p)) c.hand+=Number(p.amount); });
-  const modes=CHANNELS.map(ch=>{ const a=F.ps.filter(p=>p.channel===ch&&p.status!=="rejected"); return {ch,n:a.length,amt:a.reduce((s,p)=>s+paidAmt(p),0),ver:a.filter(p=>p.status==="verified").reduce((s,p)=>s+paidAmt(p),0),dep:a.filter(p=>p.deposited_on).reduce((s,p)=>s+Number(p.amount),0),hand:a.filter(isOnHand).reduce((s,p)=>s+Number(p.amount),0)}; }).filter(x=>x.n);
+  const modes=CHANNELS.concat(["Deposit"]).map(ch=>{ const a=F.ps.filter(p=>p.channel===ch&&p.status!=="rejected"); return {ch,n:a.length,amt:a.reduce((s,p)=>s+paidAmt(p),0),ver:a.filter(p=>p.status==="verified").reduce((s,p)=>s+paidAmt(p),0),dep:a.filter(p=>p.deposited_on).reduce((s,p)=>s+Number(p.amount),0),hand:a.filter(isOnHand).reduce((s,p)=>s+Number(p.amount),0)}; }).filter(x=>x.n);
   const collRows=Object.entries(coll).sort((a,b)=>b[1].amt-a[1].amt);
   const title = {daily:`Daily report, ${fmtDate(from)}`,weekly:`Weekly report, ${fmtDate(from)} to ${fmtDate(to)}`,monthly:`Monthly report, ${fmtMonth(from.slice(0,7))}`,quarterly:`Q${qOf(from)} ${from.slice(0,4)} report`,yearly:`Year ${from.slice(0,4)} report`,custom:`Report, ${fmtDate(from)} to ${fmtDate(to)}`}[r.mode];
   app.innerHTML = `
@@ -1113,7 +1295,8 @@ function vReports(){
   <section class="panel"><h3>Collectors</h3>${collRows.length?`<div class="tbl"><table><thead><tr><th>Collected by</th><th class="r">Payments</th><th class="r">Amount</th><th class="r">Verified</th><th class="r">Not yet verified</th><th class="r">Cash and checks not deposited</th></tr></thead><tbody>
     ${collRows.map(([k,c])=>`<tr><td>${esc(k)}</td><td class="r num">${c.n}</td><td class="r num">${peso(c.amt)}</td><td class="r num">${peso(c.ver)}</td><td class="r num">${c.pen?`<span style="color:var(--warn)">${peso(c.pen)}</span>`:"–"}</td><td class="r num">${c.hand?`<span style="color:var(--bad)">${peso(c.hand)}</span>`:"–"}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments in this period.</div>`}</section>
   <section class="panel"><h3>By payment mode</h3>${modes.length?`<div class="tbl"><table><thead><tr><th>Mode</th><th class="r">Payments</th><th class="r">Amount</th><th class="r">Verified</th><th class="r">Deposited to bank</th><th class="r">Not yet deposited</th></tr></thead><tbody>
-    ${modes.map(x=>`<tr><td>${x.ch}</td><td class="r num">${x.n}</td><td class="r num">${peso(x.amt)}</td><td class="r num">${peso(x.ver)}</td><td class="r num">${x.ch==="Cash"||x.ch==="Check"?peso(x.dep):"Direct to account"}</td><td class="r num">${x.hand?`<span style="color:var(--bad)">${peso(x.hand)}</span>`:"–"}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments in this period.</div>`}</section>
+    ${modes.map(x=>`<tr><td>${x.ch==="Deposit"?"Security deposit applied":x.ch}</td><td class="r num">${x.n}</td><td class="r num">${peso(x.amt)}</td><td class="r num">${peso(x.ver)}</td><td class="r num">${x.ch==="Cash"||x.ch==="Check"?peso(x.dep):x.ch==="Deposit"?"Held by EHI":"Direct to account"}</td><td class="r num">${x.hand?`<span style="color:var(--bad)">${peso(x.hand)}</span>`:"–"}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments in this period.</div>`}</section>
+  ${tenantYearHTML(from.slice(0,4))}
   <section class="panel"><h3>Per tenant</h3><div class="tbl"><table><thead><tr><th>Code</th><th>Tenant</th><th>Rent</th><th class="r">Rent periods paid</th><th class="r">Collected</th><th class="r">Checking</th><th class="r">Balance today</th></tr></thead><tbody>
     ${rows.map(x=>`<tr class="click" data-stmt="${x.t.id}"><td><span class="code">${esc(x.t.code)}</span></td><td>${esc(x.t.full_name)}<div class="small muted">Stall ${esc(x.t.stall_no)}</div></td><td><span class="rate">${rateText(x.t)}</span></td><td class="r num">${x.periods-x.unpaid}/${x.periods}</td><td class="r num">${peso(x.collected)}</td><td class="r num">${x.pending?peso(x.pending):"–"}</td><td class="r num">${x.d.total?`<span style="color:var(--bad)">${peso(x.d.total)}</span>`:"–"}</td></tr>`).join("")||`<tr><td colspan="7" class="muted">No tenants yet.</td></tr>`}
   </tbody></table></div></section>
@@ -1141,7 +1324,12 @@ function vReports(){
       out.push(line("Total",F)); wb["By month"]=out; }
     wb["Collectors"]=[["Collected by","Payments","Amount","Verified","Not yet verified","Cash and checks not deposited"]].concat(collRows.map(([k,c])=>[k,c.n,r2(c.amt),r2(c.ver),r2(c.pen),r2(c.hand)]));
     wb["Payment modes"]=[["Mode","Payments","Amount","Verified","Deposited to bank","Not yet deposited"]].concat(modes.map(x=>[x.ch,x.n,r2(x.amt),r2(x.ver),r2(x.dep),r2(x.hand)]));
-    wb["Per tenant"]=[["Code","Tenant","Store","Stall","Mobile","Plan","Rate","Rent periods paid","Rent periods in period","Collected","For checking","Rent due now","Electricity due","Water due","VAT due","Deposit due","Other due","Total due","Deposit held"]].concat(rows.map(x=>[x.t.code,x.t.full_name,x.t.store_name,x.t.stall_no,x.t.mobile,PLAN[x.t.plan],Number(x.t.rate),x.periods-x.unpaid,x.periods,r2(x.collected),r2(x.pending),x.d.rent.amount,x.d.e.due,x.d.w.due,x.d.v.due,x.d.d.due,x.d.o.due,x.d.total,depositHeld(x.t.id)]));
+    { const Y=tenantYear(from.slice(0,4)); const mn=mm=>new Date(mm+"-01T00:00:00Z").toLocaleDateString("en-PH",{month:"short",timeZone:"UTC"});
+      const head=["Stall","Code","Tenant","Contract per month","Rent rate"]; Y.months.forEach((mm,i)=>{ head.push(mn(mm)); if((i+1)%3===0) head.push("Q"+((i+1)/3)); }); head.push("Year total","Balance today","Security deposit","Deposit paid","Deposit unpaid");
+      const line=r=>{ const a=[r.t.stall_no,r.t.code,r.t.full_name,r.contract||"",rateText(r.t)]; r.m.forEach((v,i)=>{ a.push(v); if((i+1)%3===0) a.push(r.q[(i+1)/3-1]); }); a.push(r.y,r.bal,r.depReq,r.depHeld,r.depDue); return a; };
+      const totl=["","","All tenants","",""]; Y.tot.m.forEach((v,i)=>{ totl.push(v); if((i+1)%3===0) totl.push(Y.tot.q[(i+1)/3-1]); }); totl.push(Y.tot.y,Y.tot.bal,Y.tot.depReq,Y.tot.depHeld,Y.tot.depDue);
+      wb["Tenant by month "+from.slice(0,4)]=[head].concat(Y.rows.map(line)).concat([totl]); }
+    wb["Per tenant"]=[["Code","Tenant","Store","Stall","Mobile","Plan","Rate","Late periods today","Rent periods paid","Rent periods in period","Collected","For checking","Rent due now","Electricity due","Water due","VAT due","Deposit due","Other due","Total due","Deposit held"]].concat(rows.map(x=>[x.t.code,x.t.full_name,x.t.store_name,x.t.stall_no,x.t.mobile,PLAN[x.t.plan],Number(x.t.rate),lateInfo(x.t.id).n,x.periods-x.unpaid,x.periods,r2(x.collected),r2(x.pending),x.d.rent.amount,x.d.e.due,x.d.w.due,x.d.v.due,x.d.d.due,x.d.o.due,x.d.total,depositHeld(x.t.id)]));
     wb["Transactions"]=[["Paid on","Code","Tenant","Stall","For","Mode","Reference","Check no.","Check bank","Check date","Amount","Status","Collected by","Checked by","Deposited on","Deposit bank","Slip no.","Note"]].concat(F.ps.map(p=>[fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),tStall(p.tenant_id),coverText(p),p.channel,p.ref_no||"",p.check_no||"",p.check_bank||"",p.check_date||"",paidAmt(p),p.status,collectorOf(p),who(p.verified_by),p.deposited_on||"",p.deposit_bank||"",p.deposit_ref||"",p.note||""]));
     const inv=S.invoices.filter(i=>inRange(i.issued_on));
     wb["VAT invoices"]=[["Date","Code","Tenant","Invoice no.","Treatment","VATable sales","VAT","Total"]].concat(inv.map(i=>[i.issued_on,tCode(i.tenant_id),tName(i.tenant_id),i.invoice_no||"",VAT_MODE[i.vat_mode],Number(i.vatable),Number(i.vat),Number(i.total)]));
@@ -1194,7 +1382,9 @@ function statementCSV(tid){
   S.payments.filter(p=>p.tenant_id===tid).forEach(p=>rows.push([phDate(p.paid_at),"Payment",`${coverText(p)} via ${p.channel} ref ${p.ref_no||""}`,"",paidAmt(p),p.status]));
   rows.sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
   const d=tenantDue(tid);
-  xlsx(`EHI-statement-${t.code}-${todayPH()}.xlsx`,{"Summary":[[S.settings.company||"EHI"],["Statement of account as of",todayPH()],["Tenant",t.full_name],["Code",t.code],["Stall",t.stall_no],[],["Rent due",d.rent.amount],["Electricity due",d.e.due],["Water due",d.w.due],["VAT due",d.v.due],["Deposit due",d.d.due],["Other due",d.o.due],["Total balance",d.total],["Deposit held",depositHeld(tid)]],"Ledger":[["Date","Type","Details","Charge","Payment","Status"]].concat(rows)});
+  const yr=todayPH().slice(0,4), X=paySummary(tid,yr);
+  const byMonth=[["Month"].concat(X.cols.map(c=>c[1])).concat(["Total paid"])].concat(X.rows.map(r=>[fmtMonth(r.m)].concat(X.cols.map(([k])=>r[k])).concat([r.total]))).concat([["Year "+yr].concat(X.cols.map(([k])=>X.yr[k])).concat([X.yr.total]),[],["This week",X.week],["This month",X.month],["This year",X.year],["All time",X.all],["Still for checking",X.pending]]);
+  xlsx(`EHI-statement-${t.code}-${todayPH()}.xlsx`,{"Paid by month":byMonth,"Summary":[[S.settings.company||"EHI"],["Statement of account as of",todayPH()],["Tenant",t.full_name],["Code",t.code],["Stall",t.stall_no],[],["Rent due",d.rent.amount],["Electricity due",d.e.due],["Water due",d.w.due],["VAT due",d.v.due],["Deposit due",d.d.due],["Other due",d.o.due],["Total balance",d.total],["Deposit held",depositHeld(tid)]],"Ledger":[["Date","Type","Details","Charge","Payment","Status"]].concat(rows)});
 }
 
 /* ===== Logins (superadmin and admin) ===== */
@@ -1245,8 +1435,13 @@ function vSettings(){
   app.innerHTML = `<h1>Settings</h1>
   <form class="panel" id="fSet" style="max-width:780px"><div class="grid2">
     <label>Company name<input id="sCo" value="${esc(c.company)}"></label>
-    <label>VAT rate (%)<input id="sVat" type="number" min="0" max="100" step="0.01" value="${Number(c.vat_rate??12)}"></label></div>
+    <label>VAT rate (%)<input id="sVat" type="number" min="0" max="100" step="0.01" value="${Number(c.vat_rate??12)}"></label>
+    <label>Mark rent late after (days)<input id="sGrace" type="number" min="0" max="31" step="1" value="${Number(c.grace_days||0)}"></label></div>
+    <p class="small muted">0 days: daily rent not paid by the end of its day shows as Late the next morning. Weekly and monthly rent shows as Late the day after it starts. Raise the number to give tenants more days.</p>
     <p class="small muted">Water and light rates come from each month's main bills, entered in Water & Light.</p>
+    <h3>Payment alerts by email</h3>
+    <label>Send an email to this address when a tenant pays online (separate two emails with a comma)<input id="sMail" type="text" inputmode="email" value="${esc(c.notify_email||"")}" placeholder="e.g. ehi.office@gmail.com"></label>
+    <div class="row"><button class="btn sm" id="mailTest" type="button">Send a test email</button><span class="small muted" id="mailMsg"></span></div>
     <h3>Where tenants send payment</h3>
     ${acc.map((a,i)=>`<div class="grid2"><label>Channel<input id="aC${i}" value="${esc(a.channel)}"></label><label>Account name<input id="aN${i}" value="${esc(a.name)}"></label><label>Number or account no.<input id="aU${i}" value="${esc(a.number)}"></label></div>`).join("")}
     <div><button class="btn primary" type="submit">Save settings</button></div></form>
@@ -1263,8 +1458,10 @@ function vSettings(){
   restoreForms();
   $("#fSet").onsubmit=async e=>{ e.preventDefault();
     const accounts=acc.map((a,i)=>({channel:$("#aC"+i).value.trim(),name:$("#aN"+i).value.trim(),number:$("#aU"+i).value.trim()})).filter(a=>a.channel||a.name||a.number);
-    const { error }=await sb.from("settings").update({company:$("#sCo").value.trim()||"EHI",vat_rate:Number($("#sVat").value)||0,accounts,updated_at:new Date().toISOString()}).eq("id",1);
+    const { error }=await sb.from("settings").update({company:$("#sCo").value.trim()||"EHI",vat_rate:Number($("#sVat").value)||0,accounts,notify_email:$("#sMail").value.trim()||null,grace_days:Math.max(0,Math.min(31,Math.round(Number($("#sGrace").value)||0))),updated_at:new Date().toISOString()}).eq("id",1);
     if(error) return toast(errMsg(error)); delete keep.fSet; await refresh(); toast("Settings saved"); };
+  $("#mailTest").onclick=async()=>{ const m=$("#mailMsg"); if(($("#sMail").value.trim()||"")!==(S.settings.notify_email||"")){ m.textContent="Save settings first, then send the test."; return; }
+    m.textContent="Sending…"; try{ const r=await fnCall("notify-payment",{test:true}); m.textContent=r.sent?`Sent to ${r.to.join(", ")}. Check the inbox and spam folder.`:(r.skipped||"Not sent"); }catch(err){ m.textContent=errMsg(err); } };
   const cb=$("#clrBtn"); if(cb) cb.onclick=async()=>{ if($("#clrTxt").value.trim()!=="DELETE") return toast("Type DELETE in the box to confirm");
     const scope=(app.querySelector('input[name=clr]:checked')||{}).value; cb.disabled=true; cb.textContent="Clearing…";
     const { data, error }=await sb.rpc("clear_test_data",{p_scope:scope});
@@ -1290,11 +1487,12 @@ async function onClick(e){
   if(b.dataset.invsend){ const i=S.invoices.find(x=>x.id===b.dataset.invsend); if(i) sendDialog(i.tenant_id,"Send invoice details","VAT invoice "+(i.invoice_no||""),invoiceMessage(i),async via=>{ if(canExpense()) await sb.from("invoices").update({sent_via:via,sent_at:new Date().toISOString()}).eq("id",i.id); }); return; }
   if(b.dataset.delinv){ if(b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Tap again to delete"; return; }
     const { error }=await sb.from("invoices").delete().eq("id",b.dataset.delinv); if(error) return toast(errMsg(error)); toast("Invoice deleted"); refresh(); return; }
-  if(b.dataset.depmove){ depositForm(b.dataset.depmove); return; }
+  if(b.dataset.depmove){ settleForm(b.dataset.depmove); return; }
   if(b.dataset.dlstmt){ statementCSV(b.dataset.dlstmt); return; }
   if(b.dataset.prstmt){ printStatement(b.dataset.prstmt); return; }
   if(b.dataset.undep){ if(b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Tap again to undo"; return; }
     const { error }=await sb.from("payments").update({deposited_on:null}).in("id",b.dataset.undep.split(",")); if(error) return toast(errMsg(error)); toast("Deposit undone. Items are back on hand."); refresh(); return; }
+  if(b.dataset.remind){ const tid=b.dataset.remind; sendDialog(tid,"Send payment reminder","Payment reminder",reminderMessage(tid)); return; }
   if(b.dataset.sendstmt){ const tid=b.dataset.sendstmt; sendDialog(tid,"Send statement","Your statement of account",statementMessage(tid)); return; }
   if(b.dataset.recfor){ closeDialog(); S.recordFor=b.dataset.recfor; for(const k in keep) delete keep[k]; S.tab="record"; draw(); return; }
   if(b.dataset.viewrc){ const { data }=await sb.storage.from("receipts").createSignedUrl(b.dataset.viewrc,3600); if(data) showDialog(`<img src="${esc(data.signedUrl)}" alt="Receipt">`); return; }
@@ -1337,6 +1535,8 @@ async function onClick(e){
   }
 }
 app.addEventListener("click", onClick);
+const onSumYear=e=>{ const sel=e.target.closest("select[data-sumyear]"); if(!sel) return; const box=document.getElementById("sum-"+sel.dataset.sumyear); if(box) box.outerHTML=summaryHTML(sel.dataset.sumyear, sel.value); };
+app.addEventListener("change", onSumYear); $("#dlgBody").addEventListener("change", onSumYear);
 $("#dlgBody").addEventListener("click", onClick);
 
 start();
