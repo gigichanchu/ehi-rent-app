@@ -204,7 +204,7 @@ const EXP_CATS = ["Repairs and maintenance","Salaries and wages","Security and j
 const ROLE_LABEL = { superadmin:"Superadmin", admin:"Admin", staff:"Staff", accounting:"Accounting", tenant:"Tenant" };
 const NAV = [
   ["Overview",[["today","Dashboard"]]],
-  ["Collections",[["verify","Verify payments"],["record","Record payment"],["deposits","Bank deposits"]]],
+  ["Collections",[["verify","Verify payments"],["record","Record payment"],["deposits","Deposits and transfers"]]],
   ["Billing",[["billing","Water & light"],["charges","Charge history"],["invoices","VAT invoices"]]],
   ["Records",[["tenants","Tenants"],["expenses","Expenses"],["reports","Reports"]]],
   ["Admin",[["users","Logins"],["settings","Settings"]]],
@@ -682,7 +682,7 @@ function todoHTML(){
   if(lateT.length) items.push(`<button class="todo bad" type="button" data-dashf="late"><b>Collect from ${lateT.length} late stall${lateT.length>1?"s":""}</b><span>${peso(lateT.reduce((s,x)=>s+lateInfo(x.id).amount,0))} late rent. Tap for the list.</span></button>`);
   if(canBill()) add("record","Record a payment","Cash, check, GCash, or bank");
   if(pend.length) add("verify",`Verify ${pend.length} payment${pend.length>1?"s":""}`,`${peso(pend.reduce((s,p)=>s+Number(p.amount),0))} waiting. Check against the bank.`,"warn");
-  if(hand.length) add("deposits",`Deposit ${peso(handAmt)}`,late.length?`${late.length} late. Deposit today.`:"Cash and checks on hand","" + (late.length?"bad":"warn"));
+  if(hand.length) add("deposits",`Deposit ${peso(handAmt)}`,late.length?`${late.length} late. Deposit or transfer today.`:"Cash, checks, GCash, and Maya not yet in the bank","" + (late.length?"bad":"warn"));
   if(isManager()){ const st=S.settings; const miss=[!(st.accounts||[]).some(a=>a.number)&&"GCash or bank account",!st.qr_path&&"QR code",!st.notify_email&&"alert email"].filter(Boolean);
     if(miss.length) add("settings","Finish settings",`Add ${miss.join(", ")}`,"warn");
     if(!activeTenants().length) add("tenants","Add your tenants","No active tenants yet","warn"); }
@@ -710,7 +710,7 @@ function vToday(){
     <div class="stat warn"><div class="k">For checking</div><div class="v">${peso(sum(S.payments.filter(p=>p.status==="pending")))}</div><div class="s">${S.payments.filter(p=>p.status==="pending").length} in queue</div></div>
     <div class="stat ${lateRows.length?"bad":"ok"}"><div class="k">Late stalls</div><div class="v">${lateRows.length} of ${rows.length}</div><div class="s">${lateRows.length?`${peso(lateRows.reduce((s,r)=>s+r.L.amount,0))} late rent`:"Everyone is on time"}</div></div>
     <div class="stat ${unpaid.length?"warn":"ok"}"><div class="k">Rent unpaid today</div><div class="v">${unpaid.length} of ${rows.filter(r=>r.cp).length}</div><div class="s">stalls</div></div>
-    <div class="stat ${S.payments.some(isOnHand)?"warn":"ok"}"><div class="k">Cash and checks on hand</div><div class="v">${peso(S.payments.filter(isOnHand).reduce((s,p)=>s+Number(p.amount),0))}</div><div class="s">Not yet deposited</div></div>
+    <div class="stat ${S.payments.some(isOnHand)?"warn":"ok"}"><div class="k">Not yet in the bank</div><div class="v">${peso(S.payments.filter(isOnHand).reduce((s,p)=>s+Number(p.amount),0))}</div><div class="s">Not yet deposited</div></div>
     <div class="stat ${totalDue?"bad":"ok"}"><div class="k">All balances</div><div class="v">${peso(totalDue)}</div><div class="s">Rent, water, light, other</div></div>
   </div>
   <section class="panel"><div class="spread"><h2>Stalls</h2>
@@ -1126,55 +1126,63 @@ function vExpenses(){
 }
 
 /* ===== Office: bank deposits of cash and checks ===== */
-const isOnHand = p => (p.channel==="Cash"||p.channel==="Check") && p.status!=="rejected" && !p.deposited_on;
-const isLate = p => isOnHand(p) && phDate(p.paid_at) < addDays(todayPH(),-1);
+/* Money not yet in EHI's bank: cash and checks collected, plus GCash and Maya received in personal wallets */
+const HOLD = { Cash:"cash", Check:"chk", GCash:"ew", Maya:"ew" };
+/* GCash and Maya wait for transfer only after they are verified as received. They are never marked Late. */
+const isOnHand = p => !!HOLD[p.channel] && p.status!=="rejected" && !p.deposited_on && (HOLD[p.channel]!=="ew" || p.status==="verified");
+const isLate = p => isOnHand(p) && HOLD[p.channel]!=="ew" && phDate(p.paid_at) < addDays(todayPH(),-1);
 const checkText = p => p.channel==="Check" ? `Check ${p.check_no||""} · ${p.check_bank||""}${p.check_date?` · dated ${fmtDate(p.check_date)}`:""}` : "";
 function vDeposits(){
   const on=S.payments.filter(isOnHand).sort((a,b)=>a.paid_at.localeCompare(b.paid_at));
-  const cash=on.filter(p=>p.channel==="Cash").reduce((s,p)=>s+Number(p.amount),0), chk=on.filter(p=>p.channel==="Check").reduce((s,p)=>s+Number(p.amount),0);
-  const byColl={}; on.forEach(p=>{ const k=collectorOf(p); byColl[k]=byColl[k]||{cash:0,chk:0,n:0}; byColl[k][p.channel==="Cash"?"cash":"chk"]+=Number(p.amount); byColl[k].n++; });
-  const dep=S.payments.filter(p=>p.deposited_on); const groups={};
-  dep.forEach(p=>{ const k=`${p.deposited_on}|${p.deposit_ref||""}|${p.deposit_bank||""}`; const g=groups[k]=groups[k]||{date:p.deposited_on,ref:p.deposit_ref,bank:p.deposit_bank,by:p.deposited_by,cash:0,chk:0,n:0,ids:[]}; g[p.channel==="Cash"?"cash":"chk"]+=Number(p.amount); g.n++; g.ids.push(p.id); });
+  const sumK=k=>on.filter(p=>HOLD[p.channel]===k).reduce((s,p)=>s+Number(p.amount),0);
+  const cash=sumK("cash"), chk=sumK("chk"), ew=sumK("ew");
+  const byColl={}; on.forEach(p=>{ const k=collectorOf(p); byColl[k]=byColl[k]||{cash:0,chk:0,ew:0,n:0}; byColl[k][HOLD[p.channel]]+=Number(p.amount); byColl[k].n++; });
+  const dep=S.payments.filter(p=>p.deposited_on && HOLD[p.channel]); const groups={};
+  dep.forEach(p=>{ const k=`${p.deposited_on}|${p.deposit_ref||""}|${p.deposit_bank||""}`; const g=groups[k]=groups[k]||{date:p.deposited_on,ref:p.deposit_ref,bank:p.deposit_bank,by:p.deposited_by,cash:0,chk:0,ew:0,n:0,ids:[]}; g[HOLD[p.channel]]+=Number(p.amount); g.n++; g.ids.push(p.id); });
   const hist=Object.values(groups).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,60);
   const banks=(S.settings.accounts||[]).filter(a=>(a.name||a.number) && !/gcash|maya/i.test(a.channel||"")).map(a=>`${a.channel}${a.number?` ${a.number}`:""}`);
   const late=on.filter(isLate);
-  app.innerHTML = `<div class="spread"><div><h1>Bank deposits</h1><div class="small muted">Deposit cash and checks the same day or the next day. Tick what you deposited, pick the date, and save.</div></div><button class="btn no-print" id="dlDep" type="button">Download Excel</button></div>
-  ${late.length?`<div class="err">${late.length} payment${late.length>1?"s":""} worth ${peso(late.reduce((s,p)=>s+Number(p.amount),0))} collected before yesterday ${late.length>1?"are":"is"} still not deposited. Marked Late below.</div>`:""}
+  const f=S.depF||"all"; const shown=on.filter(p=>f==="all"||HOLD[p.channel]===f);
+  app.innerHTML = `<div class="spread"><div><h1>Bank deposits and transfers</h1><div class="small muted">Deposit cash and checks the same day or the next day. GCash and Maya show here once verified, until you transfer them from the personal wallets to EHI's bank. Tick what reached the bank, pick the date, and save.</div></div><button class="btn no-print" id="dlDep" type="button">Download Excel</button></div>
+  ${late.length?`<div class="err">${late.length} cash or check payment${late.length>1?"s":""} worth ${peso(late.reduce((s,p)=>s+Number(p.amount),0))} collected before yesterday ${late.length>1?"are":"is"} still not deposited. Marked Late below.</div>`:""}
   <div class="stats">
-    <div class="stat ${cash?"warn":"ok"}"><div class="k">Cash on hand</div><div class="v">${peso(cash)}</div><div class="s">Not yet deposited</div></div>
-    <div class="stat ${chk?"warn":"ok"}"><div class="k">Checks on hand</div><div class="v">${peso(chk)}</div><div class="s">${on.filter(p=>p.channel==="Check").length} checks</div></div>
-    <div class="stat"><div class="k">To deposit</div><div class="v">${peso(cash+chk)}</div><div class="s">${on.length} payments</div></div>
+    <div class="stat ${cash?"warn":"ok"}"><div class="k">Cash on hand</div><div class="v">${peso(cash)}</div><div class="s">Deposit to the bank</div></div>
+    <div class="stat ${chk?"warn":"ok"}"><div class="k">Checks on hand</div><div class="v">${peso(chk)}</div><div class="s">${on.filter(p=>p.channel==="Check").length} checks to deposit</div></div>
+    <div class="stat ${ew?"warn":"ok"}"><div class="k">GCash and Maya</div><div class="v">${peso(ew)}</div><div class="s">Verified, to transfer to EHI's bank</div></div>
+    <div class="stat"><div class="k">Not yet in the bank</div><div class="v">${peso(cash+chk+ew)}</div><div class="s">${on.length} payments</div></div>
   </div>
-  ${Object.keys(byColl).length?`<section class="panel"><h3>On hand by collector</h3><div class="tbl"><table><thead><tr><th>Collector</th><th class="r">Payments</th><th class="r">Cash</th><th class="r">Checks</th><th class="r">Total</th></tr></thead><tbody>
-  ${Object.entries(byColl).map(([k,c])=>`<tr><td>${esc(k)}</td><td class="r num">${c.n}</td><td class="r num">${peso(c.cash)}</td><td class="r num">${peso(c.chk)}</td><td class="r num"><b>${peso(c.cash+c.chk)}</b></td></tr>`).join("")}</tbody></table></div></section>`:""}
-  <form class="panel" id="fDepo"><h3>Record a bank deposit</h3>
-  ${on.length?`<div class="tbl"><table><thead><tr><th><input type="checkbox" id="depAll" aria-label="Select all"></th><th>Collected</th><th>Tenant</th><th>Mode</th><th class="r">Amount</th><th>Collected by</th><th>Status</th></tr></thead><tbody>
-  ${on.map(p=>`<tr><td><input type="checkbox" class="depPick" value="${p.id}" data-amt="${Number(p.amount)}" aria-label="Select payment"></td><td>${fmtDT(p.paid_at)}</td><td>${esc(tName(p.tenant_id))} <span class="code">${esc(tCode(p.tenant_id))}</span></td><td>${esc(p.channel)}<div class="small muted">${esc(checkText(p)||p.ref_no||"")}</div></td><td class="r num">${peso(p.amount)}</td><td class="small">${esc(collectorOf(p))}</td><td>${isLate(p)?'<span class="pill bad">Late</span>':statusPill(p.status)}</td></tr>`).join("")}</tbody></table></div>
+  ${Object.keys(byColl).length?`<section class="panel"><h3>Not yet in the bank, by who received it</h3><div class="tbl"><table><thead><tr><th>Received by</th><th class="r">Payments</th><th class="r">Cash</th><th class="r">Checks</th><th class="r">GCash and Maya</th><th class="r">Total</th></tr></thead><tbody>
+  ${Object.entries(byColl).map(([k,c])=>`<tr><td>${esc(k)}</td><td class="r num">${c.n}</td><td class="r num">${peso(c.cash)}</td><td class="r num">${peso(c.chk)}</td><td class="r num">${peso(c.ew)}</td><td class="r num"><b>${peso(c.cash+c.chk+c.ew)}</b></td></tr>`).join("")}</tbody></table></div></section>`:""}
+  <form class="panel" id="fDepo"><div class="spread"><h3>Record a deposit or transfer</h3>
+    <div class="seg" role="group" aria-label="Show">${[["all","All"],["cash","Cash"],["chk","Checks"],["ew","GCash and Maya"]].map(([k,l])=>`<button type="button" data-depf="${k}" aria-pressed="${f===k}">${l}</button>`).join("")}</div></div>
+  ${shown.length?`<div class="tbl"><table><thead><tr><th><input type="checkbox" id="depAll" aria-label="Select all"></th><th>Received</th><th>Tenant</th><th>Mode</th><th class="r">Amount</th><th>Received by</th><th>Status</th></tr></thead><tbody>
+  ${shown.map(p=>`<tr><td><input type="checkbox" class="depPick" value="${p.id}" data-amt="${Number(p.amount)}" aria-label="Select payment"></td><td>${fmtDT(p.paid_at)}</td><td>${esc(tName(p.tenant_id))} <span class="code">${esc(tCode(p.tenant_id))}</span></td><td>${esc(p.channel)}<div class="small muted">${esc(checkText(p)||p.ref_no||"")}</div></td><td class="r num">${peso(p.amount)}</td><td class="small">${esc(collectorOf(p))}</td><td>${isLate(p)?'<span class="pill bad">Late</span>':statusPill(p.status)}</td></tr>`).join("")}</tbody></table></div>
   <div class="grid2">
-    <label>Date deposited<input id="dpDate" type="date" value="${todayPH()}" max="${todayPH()}" required>
+    <label>Date it reached the bank<input id="dpDate" type="date" value="${todayPH()}" max="${todayPH()}" required>
       <span class="row" style="margin-top:6px"><button class="btn sm" type="button" data-dpday="0">Today</button><button class="btn sm" type="button" data-dpday="-1">Yesterday</button></span></label>
     <label>Bank account${banks.length?"":" (optional)"}${banks.length?`<select id="dpBank">${banks.map(b=>`<option>${esc(b)}</option>`).join("")}<option value="">Other or not sure</option></select>`:`<input id="dpBank" placeholder="e.g. BPI">`}</label>
-    <label>Note (optional)<input id="dpRef" placeholder="e.g. deposited by Ana"></label>
+    <label>Note (optional)<input id="dpRef" placeholder="e.g. GCash to BPI transfer, or deposited by Ana"></label>
   </div>
-  <div class="row"><button class="btn primary" type="submit">Mark selected as deposited</button><span class="small">Selected: <b class="num" id="dpSum">${peso(0)}</b></span></div>
-  <p class="small muted">Checks stay in the Verify queue until they clear. Mark them verified once the bank credits them.</p>`
-  :`<div class="empty">No cash or checks on hand. Everything collected is deposited.</div>`}</form>
-  <section class="panel"><h3>Deposit history</h3>
-  ${hist.length?`<div class="tbl"><table><thead><tr><th>Date deposited</th><th>Bank account</th><th>Note</th><th class="r">Payments</th><th class="r">Cash</th><th class="r">Checks</th><th class="r">Total</th><th>By</th><th></th></tr></thead><tbody>
-  ${hist.map(g=>`<tr><td>${fmtDate(g.date)}</td><td>${esc(g.bank||"–")}</td><td class="small">${esc(g.ref||"")}</td><td class="r num">${g.n}</td><td class="r num">${peso(g.cash)}</td><td class="r num">${peso(g.chk)}</td><td class="r num"><b>${peso(g.cash+g.chk)}</b></td><td class="small">${esc(who(g.by))}</td><td>${canDeposit()?`<button class="btn sm" data-undep="${g.ids.join(",")}" type="button">Undo</button>`:""}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No deposits recorded yet.</div>`}</section>`;
+  <div class="row"><button class="btn primary" type="submit">Mark selected as in the bank</button><span class="small">Selected: <b class="num" id="dpSum">${peso(0)}</b></span></div>
+  <p class="small muted">Checks stay in the Verify queue until they clear. GCash and Maya stay here until you transfer them to EHI's bank.</p>`
+  :`<div class="empty">${f==="all"?"Nothing waiting. All money received is in the bank.":"Nothing waiting in this group."}</div>`}</form>
+  <section class="panel"><h3>Deposit and transfer history</h3>
+  ${hist.length?`<div class="tbl"><table><thead><tr><th>Date</th><th>Bank account</th><th>Note</th><th class="r">Payments</th><th class="r">Cash</th><th class="r">Checks</th><th class="r">GCash and Maya</th><th class="r">Total</th><th>By</th><th></th></tr></thead><tbody>
+  ${hist.map(g=>`<tr><td>${fmtDate(g.date)}</td><td>${esc(g.bank||"–")}</td><td class="small">${esc(g.ref||"")}</td><td class="r num">${g.n}</td><td class="r num">${peso(g.cash)}</td><td class="r num">${peso(g.chk)}</td><td class="r num">${peso(g.ew)}</td><td class="r num"><b>${peso(g.cash+g.chk+g.ew)}</b></td><td class="small">${esc(who(g.by))}</td><td>${canDeposit()?`<button class="btn sm" data-undep="${g.ids.join(",")}" type="button">Undo</button>`:""}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No deposits or transfers recorded yet.</div>`}</section>`;
+  app.querySelectorAll("[data-depf]").forEach(b=>b.onclick=()=>{ S.depF=b.dataset.depf; draw(); });
   const sumSel=()=>{ let t=0; app.querySelectorAll(".depPick:checked").forEach(c=>t+=Number(c.dataset.amt)); const el=$("#dpSum"); if(el) el.textContent=peso(t); };
   app.querySelectorAll(".depPick").forEach(c=>c.onchange=sumSel);
   const all=$("#depAll"); if(all) all.onchange=()=>{ app.querySelectorAll(".depPick").forEach(c=>c.checked=all.checked); sumSel(); };
   app.querySelectorAll("[data-dpday]").forEach(b=>b.onclick=()=>{ $("#dpDate").value=addDays(todayPH(),Number(b.dataset.dpday)); });
   const fd=$("#fDepo"); if(fd) fd.onsubmit=async e=>{ e.preventDefault(); const ids=[...app.querySelectorAll(".depPick:checked")].map(c=>c.value);
-    if(!ids.length) return toast("Tick the cash and checks you deposited");
+    if(!ids.length) return toast("Tick the payments that reached the bank");
     const btn=e.target.querySelector("button[type=submit]"); if(btn.disabled) return; btn.disabled=true;
     const { error }=await sb.from("payments").update({deposited_on:$("#dpDate").value,deposit_bank:($("#dpBank").value||"").trim()||null,deposit_ref:$("#dpRef").value.trim()||null}).in("id",ids); btn.disabled=false;
-    if(error) return toast(errMsg(error)); for(const k in keep) delete keep[k]; toast(`${ids.length} payment${ids.length>1?"s":""} marked deposited`); refresh(); };
+    if(error) return toast(errMsg(error)); for(const k in keep) delete keep[k]; toast(`${ids.length} payment${ids.length>1?"s":""} marked as in the bank`); refresh(); };
   $("#dlDep").onclick=()=>xlsx(`EHI-bank-deposits-${todayPH()}.xlsx`,{
-    "On hand":[["Collected","Code","Tenant","Mode","Check no.","Check bank","Check date","Reference","Amount","Collected by","Status"]].concat(on.map(p=>[fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),p.channel,p.check_no||"",p.check_bank||"",p.check_date||"",p.ref_no||"",Number(p.amount),collectorOf(p),p.status])),
-    "Deposits":[["Date deposited","Bank account","Note","Payments","Cash","Checks","Total","Deposited by"]].concat(Object.values(groups).sort((a,b)=>b.date.localeCompare(a.date)).map(g=>[g.date,g.bank||"",g.ref||"",g.n,r2(g.cash),r2(g.chk),r2(g.cash+g.chk),who(g.by)])),
-    "Deposited items":[["Date deposited","Note","Collected","Code","Tenant","Mode","Check no.","Check bank","Amount","Collected by"]].concat(dep.map(p=>[p.deposited_on,p.deposit_ref||"",fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),p.channel,p.check_no||"",p.check_bank||"",Number(p.amount),collectorOf(p)]))});
+    "Not yet in bank":[["Received","Code","Tenant","Mode","Check no.","Check bank","Check date","Reference","Amount","Received by","Status"]].concat(on.map(p=>[fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),p.channel,p.check_no||"",p.check_bank||"",p.check_date||"",p.ref_no||"",Number(p.amount),collectorOf(p),p.status])),
+    "Deposits and transfers":[["Date","Bank account","Note","Payments","Cash","Checks","GCash and Maya","Total","By"]].concat(Object.values(groups).sort((a,b)=>b.date.localeCompare(a.date)).map(g=>[g.date,g.bank||"",g.ref||"",g.n,r2(g.cash),r2(g.chk),r2(g.ew),r2(g.cash+g.chk+g.ew),who(g.by)])),
+    "Items in each":[["Date","Note","Received","Code","Tenant","Mode","Reference","Check no.","Check bank","Amount","Received by"]].concat(dep.map(p=>[p.deposited_on,p.deposit_ref||"",fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),p.channel,p.ref_no||"",p.check_no||"",p.check_bank||"",Number(p.amount),collectorOf(p)]))});
 }
 
 /* ===== Office: reports ===== */
@@ -1295,10 +1303,10 @@ function vReports(){
       <tr><td>Water</td><td class="r num">${peso(F.waterBilled)}</td>${showExp?`<td class="r num">${peso(F.mainW)}</td><td class="r num">${peso(F.mainW-F.waterBilled)}</td>`:""}</tr></tbody></table></div></section>
   </div>
   ${breakdown}
-  <section class="panel"><h3>Collectors</h3>${collRows.length?`<div class="tbl"><table><thead><tr><th>Collected by</th><th class="r">Payments</th><th class="r">Amount</th><th class="r">Verified</th><th class="r">Not yet verified</th><th class="r">Cash and checks not deposited</th></tr></thead><tbody>
+  <section class="panel"><h3>Collectors</h3>${collRows.length?`<div class="tbl"><table><thead><tr><th>Collected by</th><th class="r">Payments</th><th class="r">Amount</th><th class="r">Verified</th><th class="r">Not yet verified</th><th class="r">Not yet in the bank</th></tr></thead><tbody>
     ${collRows.map(([k,c])=>`<tr><td>${esc(k)}</td><td class="r num">${c.n}</td><td class="r num">${peso(c.amt)}</td><td class="r num">${peso(c.ver)}</td><td class="r num">${c.pen?`<span style="color:var(--warn)">${peso(c.pen)}</span>`:"–"}</td><td class="r num">${c.hand?`<span style="color:var(--bad)">${peso(c.hand)}</span>`:"–"}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments in this period.</div>`}</section>
-  <section class="panel"><h3>By payment mode</h3>${modes.length?`<div class="tbl"><table><thead><tr><th>Mode</th><th class="r">Payments</th><th class="r">Amount</th><th class="r">Verified</th><th class="r">Deposited to bank</th><th class="r">Not yet deposited</th></tr></thead><tbody>
-    ${modes.map(x=>`<tr><td>${x.ch==="Deposit"?"Security deposit applied":x.ch}</td><td class="r num">${x.n}</td><td class="r num">${peso(x.amt)}</td><td class="r num">${peso(x.ver)}</td><td class="r num">${x.ch==="Cash"||x.ch==="Check"?peso(x.dep):x.ch==="Deposit"?"Held by EHI":"Direct to account"}</td><td class="r num">${x.hand?`<span style="color:var(--bad)">${peso(x.hand)}</span>`:"–"}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments in this period.</div>`}</section>
+  <section class="panel"><h3>By payment mode</h3>${modes.length?`<div class="tbl"><table><thead><tr><th>Mode</th><th class="r">Payments</th><th class="r">Amount</th><th class="r">Verified</th><th class="r">In the bank</th><th class="r">Not yet in the bank</th></tr></thead><tbody>
+    ${modes.map(x=>`<tr><td>${x.ch==="Deposit"?"Security deposit applied":x.ch}</td><td class="r num">${x.n}</td><td class="r num">${peso(x.amt)}</td><td class="r num">${peso(x.ver)}</td><td class="r num">${HOLD[x.ch]?peso(x.dep):x.ch==="Deposit"?"Held by EHI":"Direct to EHI bank"}</td><td class="r num">${x.hand?`<span style="color:var(--bad)">${peso(x.hand)}</span>`:"–"}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments in this period.</div>`}</section>
   ${tenantYearHTML(from.slice(0,4))}
   <section class="panel"><h3>Per tenant</h3><div class="tbl"><table><thead><tr><th>Code</th><th>Tenant</th><th>Rent</th><th class="r">Rent periods paid</th><th class="r">Collected</th><th class="r">Checking</th><th class="r">Balance today</th></tr></thead><tbody>
     ${rows.map(x=>`<tr class="click" data-stmt="${x.t.id}"><td><span class="code">${esc(x.t.code)}</span></td><td>${esc(x.t.full_name)}<div class="small muted">Stall ${esc(x.t.stall_no)}</div></td><td><span class="rate">${rateText(x.t)}</span></td><td class="r num">${x.periods-x.unpaid}/${x.periods}</td><td class="r num">${peso(x.collected)}</td><td class="r num">${x.pending?peso(x.pending):"–"}</td><td class="r num">${x.d.total?`<span style="color:var(--bad)">${peso(x.d.total)}</span>`:"–"}</td></tr>`).join("")||`<tr><td colspan="7" class="muted">No tenants yet.</td></tr>`}
@@ -1325,8 +1333,8 @@ function vReports(){
       const out=[head]; months.forEach((m,i)=>{ out.push(line(fmtMonth(m.slice(0,7)),periodFigures(m,monthEnd(m))));
         if(r.mode==="yearly" && (i===months.length-1 || qOf(months[i+1])!==qOf(m))){ const qs=`${m.slice(0,4)}-${String((qOf(m)-1)*3+1).padStart(2,"0")}-01`; out.push(line(`Q${qOf(m)} total`,periodFigures(qs,monthEnd(m)))); } });
       out.push(line("Total",F)); wb["By month"]=out; }
-    wb["Collectors"]=[["Collected by","Payments","Amount","Verified","Not yet verified","Cash and checks not deposited"]].concat(collRows.map(([k,c])=>[k,c.n,r2(c.amt),r2(c.ver),r2(c.pen),r2(c.hand)]));
-    wb["Payment modes"]=[["Mode","Payments","Amount","Verified","Deposited to bank","Not yet deposited"]].concat(modes.map(x=>[x.ch,x.n,r2(x.amt),r2(x.ver),r2(x.dep),r2(x.hand)]));
+    wb["Collectors"]=[["Collected by","Payments","Amount","Verified","Not yet verified","Not yet in the bank"]].concat(collRows.map(([k,c])=>[k,c.n,r2(c.amt),r2(c.ver),r2(c.pen),r2(c.hand)]));
+    wb["Payment modes"]=[["Mode","Payments","Amount","Verified","In the bank","Not yet in the bank"]].concat(modes.map(x=>[x.ch,x.n,r2(x.amt),r2(x.ver),r2(x.dep),r2(x.hand)]));
     { const Y=tenantYear(from.slice(0,4)); const mn=mm=>new Date(mm+"-01T00:00:00Z").toLocaleDateString("en-PH",{month:"short",timeZone:"UTC"});
       const head=["Stall","Code","Tenant","Contract per month","Rent rate"]; Y.months.forEach((mm,i)=>{ head.push(mn(mm)); if((i+1)%3===0) head.push("Q"+((i+1)/3)); }); head.push("Year total","Balance today","Security deposit","Deposit paid","Deposit unpaid");
       const line=r=>{ const a=[r.t.stall_no,r.t.code,r.t.full_name,r.contract||"",rateText(r.t)]; r.m.forEach((v,i)=>{ a.push(v); if((i+1)%3===0) a.push(r.q[(i+1)/3-1]); }); a.push(r.y,r.bal,r.depReq,r.depHeld,r.depDue); return a; };
