@@ -129,6 +129,9 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--sunk)}
 .qactions{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}
 .paybox{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px}
 @media (max-width:760px){.paybox{grid-template-columns:1fr}.qitem{grid-template-columns:1fr}}
+.paycard{border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--surface)}
+.qrbtn{border:0;background:transparent;padding:0;cursor:zoom-in;align-self:flex-start}
+.qrbtn img.qr{max-width:200px}
 .acct{border:1px dashed var(--line);border-radius:8px;padding:10px 12px;display:flex;justify-content:space-between;gap:10px;align-items:center}
 .acct b{display:block}
 .qr{width:100%;max-width:260px;aspect-ratio:1;object-fit:contain;background:#fff;border-radius:8px;border:1px solid var(--line)}
@@ -493,6 +496,12 @@ async function hydrateImages(root=document){
     if(S.signed[path]) img.src=S.signed[path]; }
 }
 async function removeFiles(paths){ const list=(paths||[]).filter(Boolean); for(let i=0;i<list.length;i+=100){ try{ await sb.storage.from("receipts").remove(list.slice(i,i+100)); }catch(e){} } }
+const accQr = a => a && a.qr ? sb.storage.from("qr").getPublicUrl(a.qr).data.publicUrl : "";
+const howToPay = ch => /gcash/i.test(ch)?"Open GCash, tap Pay QR, then Upload QR, and pick the saved picture.":/maya/i.test(ch)?"Open Maya, tap Scan, then the picture icon, and pick the saved QR.":"Open your bank app, tap Scan QR or QR Ph, then upload the saved QR from your gallery.";
+async function saveQr(url, name){
+  try{ const r=await fetch(url); const b=await r.blob(); const u=URL.createObjectURL(b); const a=document.createElement("a"); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),4000); toast("QR saved to your phone or computer"); }
+  catch(e){ window.open(url,"_blank"); toast("Press and hold the picture, then tap Save image"); }
+}
 const qrUrl = () => S.settings.qr_path ? sb.storage.from("qr").getPublicUrl(S.settings.qr_path).data.publicUrl : "";
 
 /* ===== payment form (tenant and office) ===== */
@@ -602,9 +611,14 @@ function vPay(){
   ${duesHTML(tid)}
   <div class="paybox">
     <div class="panel"><h3>Step 1. Pay to ${esc(S.settings.company)}</h3>
-      ${qrUrl()?`<img class="qr" src="${esc(qrUrl())}" alt="EHI payment QR code">`:`<div class="empty small">QR code not yet uploaded by EHI.</div>`}
-      <p class="small muted">Scan with GCash, Maya, or your bank app. Or send to:</p>
-      ${acc.length?acc.map(a=>`<div class="acct"><div><span class="small muted">${esc(a.channel)}</span><b>${esc(a.name)}</b><span class="num">${esc(a.number)}</span></div><button class="btn sm" type="button" data-copy="${esc(a.number)}">Copy</button></div>`).join(""):`<div class="small muted">Account details not yet set.</div>`}
+      <p class="small muted">Pick how you want to pay. On your phone: tap <b>Save QR</b>, then upload it in your GCash, Maya, or bank app. On a computer: scan the QR with your phone.</p>
+      ${acc.length?acc.map((a,i)=>{ const q=accQr(a); return `<div class="paycard">
+        <div class="spread"><b>${esc(a.channel)}</b>${a.number?`<button class="btn sm" type="button" data-copy="${esc(a.number)}">Copy number</button>`:""}</div>
+        ${q?`<button type="button" class="qrbtn" data-qrbig="${esc(q)}" data-qrname="${esc(a.channel)}" aria-label="Show ${esc(a.channel)} QR bigger"><img class="qr" src="${esc(q)}" alt="${esc(a.channel)} QR code"></button>`:""}
+        <div>${esc(a.name)} · <span class="num">${esc(a.number)}</span></div>
+        ${q?`<div class="row"><button class="btn sm primary" type="button" data-saveqr="${esc(q)}" data-qrname="EHI-${esc(String(a.channel).replace(/\W+/g,"-"))}-QR">Save QR</button></div><p class="small muted">${howToPay(a.channel)}</p>`:""}
+      </div>`; }).join(""):`<div class="small muted">Account details not yet set.</div>`}
+      ${qrUrl()?`<div class="paycard"><b>All-in-one QR</b><button type="button" class="qrbtn" data-qrbig="${esc(qrUrl())}" data-qrname="QR Ph"><img class="qr" src="${esc(qrUrl())}" alt="EHI payment QR code"></button><div class="row"><button class="btn sm primary" type="button" data-saveqr="${esc(qrUrl())}" data-qrname="EHI-QR">Save QR</button></div><p class="small muted">Works with GCash, Maya, and most bank apps.</p></div>`:""}
       <div class="note">Type your code <b class="num">${esc(t.code)}</b> in the message or notes of your transfer.</div>
     </div>
     ${payFormHTML(false)}
@@ -1450,8 +1464,8 @@ function vSettings(){
     <div class="grid2">${kv("Company name",esc(c.company||"–"))}${kv("VAT rate",`${Number(c.vat_rate??12)}%`)}${kv("Mark rent late after",`${Number(c.grace_days||0)} day${Number(c.grace_days||0)===1?"":"s"}`)}${kv("Payment alerts by email",c.notify_email?esc(c.notify_email):'<span style="color:var(--bad)">Not set</span>')}</div>
     <div class="row"><button class="btn sm" id="mailTest" type="button">Send a test email</button><span class="small muted" id="mailMsg"></span></div>
     <h3>Where tenants send payment</h3>
-    ${saved.length?saved.map(a=>`<div class="acct"><div><span class="small muted">${esc(a.channel)}</span><b>${esc(a.name)}</b><span class="num">${esc(a.number)}</span></div></div>`).join(""):'<div class="small" style="color:var(--bad)">No GCash or bank account yet. Tap Edit settings to add them.</div>'}
-    <h3>Payment QR code</h3>${qrUrl()?`<img class="qr" src="${esc(qrUrl())}" alt="Current QR code">`:'<div class="small" style="color:var(--bad)">No QR code yet. Tap Edit settings to upload it.</div>'}</section>`;
+    ${saved.length?saved.map(a=>`<div class="acct"><div><span class="small muted">${esc(a.channel)}</span><b>${esc(a.name)}</b><span class="num">${esc(a.number)}</span></div>${accQr(a)?`<img class="qr" style="max-width:110px" src="${esc(accQr(a))}" alt="${esc(a.channel)} QR">`:'<span class="small" style="color:var(--bad)">No QR</span>'}</div>`).join(""):'<div class="small" style="color:var(--bad)">No GCash or bank account yet. Tap Edit settings to add them.</div>'}
+    <h3>All-in-one QR code (optional)</h3>${qrUrl()?`<img class="qr" src="${esc(qrUrl())}" alt="Current QR code">`:'<div class="small muted">None. Optional if each account above has its own QR.</div>'}</section>`;
   app.innerHTML = `<h1>Settings</h1>
   ${edit?"":viewHTML}
   ${!edit?"":`<form class="panel" id="fSet" style="max-width:780px"><h3>Edit settings</h3><div class="grid2">
@@ -1464,8 +1478,10 @@ function vSettings(){
     <label>Send an email to this address when a tenant pays online (separate two emails with a comma)<input id="sMail" type="text" inputmode="email" value="${esc(c.notify_email||"")}" placeholder="e.g. ehi.office@gmail.com"></label>
     <h3>Where tenants send payment</h3>
     <p class="small muted">One line per account. Leave a line blank to remove it. A new blank line appears after you save.</p>
-    ${acc.map((a,i)=>`<div class="grid2"><label>Channel or bank<input id="aC${i}" value="${esc(a.channel)}" placeholder="e.g. GCash, BPI"></label><label>Account name<input id="aN${i}" value="${esc(a.name)}"></label><label>Number or account no.<input id="aU${i}" value="${esc(a.number)}"></label></div>`).join("")}
-    <h3>Payment QR code</h3>
+    ${acc.map((a,i)=>`<div class="paycard"><div class="grid2"><label>Channel or bank<input id="aC${i}" value="${esc(a.channel)}" placeholder="e.g. GCash, BPI"></label><label>Account name<input id="aN${i}" value="${esc(a.name)}"></label><label>Number or account no.<input id="aU${i}" value="${esc(a.number)}"></label></div>
+      <div class="row">${accQr(a)?`<img class="qr" style="max-width:90px" src="${esc(accQr(a))}" alt="QR"><label class="check"><input type="checkbox" id="aQx${i}"> Remove this QR</label>`:""}<label>${accQr(a)?"Replace QR":"QR code for this account"}<input id="aQ${i}" type="file" accept="image/*"></label></div></div>`).join("")}
+    <p class="small muted">Get the QR from each app: GCash, tap Receive, then Download QR. Maya, tap Receive money, then Save. Your bank app: QR Ph or Receive. Upload each one here.</p>
+    <h3>All-in-one QR code (optional)</h3>
     ${qrUrl()?`<img class="qr" src="${esc(qrUrl())}" alt="Current QR code">`:""}
     <div class="row"><input id="qrFile" type="file" accept="image/*" style="max-width:320px"><button class="btn" id="qrUp" type="button">Upload QR</button><span class="small muted">The QR saves right away.</span></div>
     <div class="row formfoot" style="position:static"><button class="btn primary" type="submit" id="setSave">Save settings</button><button class="btn" type="button" id="setCancel">Cancel</button></div></form>`}
@@ -1480,7 +1496,12 @@ function vSettings(){
   const se=$("#setEdit"); if(se) se.onclick=()=>{ S.setEdit=true; draw(); };
   const sc=$("#setCancel"); if(sc) sc.onclick=()=>{ S.setEdit=false; delete keep.fSet; draw(); };
   const fs=$("#fSet"); if(fs) fs.onsubmit=async e=>{ e.preventDefault(); const sv=$("#setSave"); if(sv.disabled) return; sv.disabled=true; sv.textContent="Saving…";
-    const accounts=acc.map((a,i)=>({channel:$("#aC"+i).value.trim(),name:$("#aN"+i).value.trim(),number:$("#aU"+i).value.trim()})).filter(a=>a.channel||a.name||a.number);
+    const accounts=[];
+    try{ for(let i=0;i<acc.length;i++){ const row={channel:$("#aC"+i).value.trim(),name:$("#aN"+i).value.trim(),number:$("#aU"+i).value.trim(),qr:acc[i].qr||null};
+        const rm=$("#aQx"+i); if(rm&&rm.checked) row.qr=null;
+        const f=($("#aQ"+i).files||[])[0]; if(f){ const path=`acct-${Date.now()}-${i}.${(f.name.split(".").pop()||"png").toLowerCase().replace(/[^a-z0-9]/g,"")}`; const up=await sb.storage.from("qr").upload(path,f,{contentType:f.type||"image/png"}); if(up.error) throw up.error; row.qr=path; }
+        if(row.channel||row.name||row.number) accounts.push(row); } }
+    catch(err){ sv.disabled=false; sv.textContent="Save settings"; return toast("QR upload failed: "+errMsg(err)); }
     const { error }=await sb.from("settings").update({company:$("#sCo").value.trim()||"EHI",vat_rate:Number($("#sVat").value)||0,accounts,notify_email:$("#sMail").value.trim()||null,grace_days:Math.max(0,Math.min(31,Math.round(Number($("#sGrace").value)||0))),updated_at:new Date().toISOString()}).eq("id",1);
     if(error){ sv.disabled=false; sv.textContent="Save settings"; return toast(errMsg(error)); } delete keep.fSet; S.setEdit=false; await refresh(); toast("Settings saved"); };
   const mt=$("#mailTest"); if(mt) mt.onclick=async()=>{ const m=$("#mailMsg"); if(!S.settings.notify_email){ m.textContent="Add the alert email first. Tap Edit settings."; return; }
@@ -1504,6 +1525,8 @@ async function onClick(e){
   if(tr && !b){ openStatement(tr.dataset.stmt); return; }
   if(!b) return;
   if(b.dataset.cancel){ closeDialog(); return; }
+  if(b.dataset.saveqr){ saveQr(b.dataset.saveqr, (b.dataset.qrname||"EHI-QR")+".png"); return; }
+  if(b.dataset.qrbig){ showDialog(`<h3>${esc(b.dataset.qrname||"QR code")}</h3><img src="${esc(b.dataset.qrbig)}" alt="QR code" style="width:100%;max-width:420px;display:block;margin:10px auto;background:#fff;padding:8px;border-radius:8px"><div class="row" style="justify-content:center"><button class="btn primary" type="button" data-saveqr="${esc(b.dataset.qrbig)}" data-qrname="EHI-${esc(String(b.dataset.qrname||"QR").replace(/\W+/g,"-"))}-QR">Save QR</button></div>`); return; }
   if(b.dataset.clear){ const f=b.closest("form"); if(f){ delete keep[f.id]; S.recordFor=null; draw(); toast("Cleared"); } return; }
   if(b.dataset.go){ S.tab=b.dataset.go; draw(); return; }
   if(b.dataset.copy!==undefined){ try{ await navigator.clipboard.writeText(b.dataset.copy); toast("Copied"); }catch(err){ toast("Select the number to copy"); } return; }
