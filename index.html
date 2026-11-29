@@ -256,7 +256,9 @@ const rateFromContract = (c,plan) => plan==="daily"?r2(c/30):plan==="weekly"?r2(
 const contractText = t => Number(t.contract_monthly)>0 ? `${peso(t.contract_monthly)} / month contract` : "";
 
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true,3000); }
-function showDialog(html){ $("#dlgBody").innerHTML=html; if(!$("#dlg").open) $("#dlg").showModal(); }
+function showDialog(html){ $("#dlgBody").innerHTML=html;
+  $("#dlgBody").querySelectorAll("form").forEach(f=>{ const sub=f.querySelector("button[type=submit]"); if(sub && !f.querySelector("[data-cancel]")){ const c=document.createElement("button"); c.type="button"; c.className="btn"; c.dataset.cancel="1"; c.textContent="Cancel"; c.style.marginLeft="8px"; sub.insertAdjacentElement("afterend",c); } });
+  if(!$("#dlg").open) $("#dlg").showModal(); }
 function closeDialog(){ $("#dlg").close(); }
 $("#dlgClose").onclick = closeDialog;
 const errMsg = e => (e && (e.message || e.error_description || e.error)) || "Something went wrong. Try again.";
@@ -477,6 +479,7 @@ function draw(live){
     return `<div class="grp">${g}</div>`+its.map(([k,l])=>`<button type="button" data-tab="${k}" ${S.tab===k?'aria-current="page"':""}><span>${l}</span>${k==="verify"&&pending?`<span class="count">${pending}</span>`:""}</button>`).join(""); }).join("");
   const views={charges:vCharges,deposits:vDeposits,invoices:vInvoices,today:vToday,verify:vVerify,billing:vBilling,record:vRecord,tenants:vTenants,expenses:vExpenses,reports:vReports,users:vUsers,settings:vSettings,pay:vPay,statement:vMyStatement,profile:vProfile};
   (views[S.tab]||vToday)(); setHdrH();
+  app.querySelectorAll("form[id]").forEach(f=>{ if(f.id==="fSet"||f.id==="fDepo"||f.id==="fBill") return; const sub=f.querySelector("button[type=submit]"); if(sub && !f.querySelector("[data-clear],[data-cancel]")){ const c=document.createElement("button"); c.type="button"; c.className="btn"; c.dataset.clear="1"; c.textContent="Clear"; c.style.marginLeft="8px"; sub.insertAdjacentElement("afterend",c); } });
   if(live) restoreForms();
   hydrateImages();
 }
@@ -1431,9 +1434,19 @@ function userForm(){
 
 /* ===== Settings (superadmin and admin) ===== */
 function vSettings(){
-  const c=S.settings; const acc=(c.accounts&&c.accounts.length?c.accounts:[{channel:"GCash",name:"",number:""},{channel:"Maya",name:"",number:""},{channel:"Bank (InstaPay)",name:"",number:""}]);
+  const c=S.settings; const saved=(c.accounts||[]).filter(a=>a.channel||a.name||a.number);
+  const acc=saved.length?saved.concat([{channel:"",name:"",number:""}]):[{channel:"GCash",name:"",number:""},{channel:"Maya",name:"",number:""},{channel:"BPI (InstaPay)",name:"",number:""}];
+  const edit=!!S.setEdit;
+  const kv=(k,v)=>`<div><div class="small muted">${k}</div><div>${v}</div></div>`;
+  const viewHTML = `<section class="panel" style="max-width:780px"><div class="spread"><h3>Company and payment details</h3><button class="btn primary" id="setEdit" type="button">Edit settings</button></div>
+    <div class="grid2">${kv("Company name",esc(c.company||"–"))}${kv("VAT rate",`${Number(c.vat_rate??12)}%`)}${kv("Mark rent late after",`${Number(c.grace_days||0)} day${Number(c.grace_days||0)===1?"":"s"}`)}${kv("Payment alerts by email",c.notify_email?esc(c.notify_email):'<span style="color:var(--bad)">Not set</span>')}</div>
+    <div class="row"><button class="btn sm" id="mailTest" type="button">Send a test email</button><span class="small muted" id="mailMsg"></span></div>
+    <h3>Where tenants send payment</h3>
+    ${saved.length?saved.map(a=>`<div class="acct"><div><span class="small muted">${esc(a.channel)}</span><b>${esc(a.name)}</b><span class="num">${esc(a.number)}</span></div></div>`).join(""):'<div class="small" style="color:var(--bad)">No GCash or bank account yet. Tap Edit settings to add them.</div>'}
+    <h3>Payment QR code</h3>${qrUrl()?`<img class="qr" src="${esc(qrUrl())}" alt="Current QR code">`:'<div class="small" style="color:var(--bad)">No QR code yet. Tap Edit settings to upload it.</div>'}</section>`;
   app.innerHTML = `<h1>Settings</h1>
-  <form class="panel" id="fSet" style="max-width:780px"><div class="grid2">
+  ${edit?"":viewHTML}
+  ${!edit?"":`<form class="panel" id="fSet" style="max-width:780px"><h3>Edit settings</h3><div class="grid2">
     <label>Company name<input id="sCo" value="${esc(c.company)}"></label>
     <label>VAT rate (%)<input id="sVat" type="number" min="0" max="100" step="0.01" value="${Number(c.vat_rate??12)}"></label>
     <label>Mark rent late after (days)<input id="sGrace" type="number" min="0" max="31" step="1" value="${Number(c.grace_days||0)}"></label></div>
@@ -1441,13 +1454,13 @@ function vSettings(){
     <p class="small muted">Water and light rates come from each month's main bills, entered in Water & Light.</p>
     <h3>Payment alerts by email</h3>
     <label>Send an email to this address when a tenant pays online (separate two emails with a comma)<input id="sMail" type="text" inputmode="email" value="${esc(c.notify_email||"")}" placeholder="e.g. ehi.office@gmail.com"></label>
-    <div class="row"><button class="btn sm" id="mailTest" type="button">Send a test email</button><span class="small muted" id="mailMsg"></span></div>
     <h3>Where tenants send payment</h3>
-    ${acc.map((a,i)=>`<div class="grid2"><label>Channel<input id="aC${i}" value="${esc(a.channel)}"></label><label>Account name<input id="aN${i}" value="${esc(a.name)}"></label><label>Number or account no.<input id="aU${i}" value="${esc(a.number)}"></label></div>`).join("")}
-    <div><button class="btn primary" type="submit">Save settings</button></div></form>
-  <section class="panel" style="max-width:780px"><h3>Payment QR code</h3><p class="small muted">Upload EHI's bank or QR Ph code. Tenants see it on their Pay screen.</p>
+    <p class="small muted">One line per account. Leave a line blank to remove it. A new blank line appears after you save.</p>
+    ${acc.map((a,i)=>`<div class="grid2"><label>Channel or bank<input id="aC${i}" value="${esc(a.channel)}" placeholder="e.g. GCash, BPI"></label><label>Account name<input id="aN${i}" value="${esc(a.name)}"></label><label>Number or account no.<input id="aU${i}" value="${esc(a.number)}"></label></div>`).join("")}
+    <h3>Payment QR code</h3>
     ${qrUrl()?`<img class="qr" src="${esc(qrUrl())}" alt="Current QR code">`:""}
-    <div class="row"><input id="qrFile" type="file" accept="image/*" style="max-width:320px"><button class="btn" id="qrUp" type="button">Upload QR</button></div></section>
+    <div class="row"><input id="qrFile" type="file" accept="image/*" style="max-width:320px"><button class="btn" id="qrUp" type="button">Upload QR</button><span class="small muted">The QR saves right away.</span></div>
+    <div class="row formfoot" style="position:static"><button class="btn primary" type="submit" id="setSave">Save settings</button><button class="btn" type="button" id="setCancel">Cancel</button></div></form>`}
   ${isSuper()?`<section class="danger" style="max-width:780px"><h3 style="color:var(--bad)">Clear test data</h3>
     <p class="small">Use this once before going live, to remove the records you entered for testing. This cannot be undone. Logins of staff, accounting, admin, and you stay.</p>
     <label class="check"><input type="radio" name="clr" value="transactions" checked> Delete all payments, charges, water and light bills, VAT invoices, deposits, and expenses. Keep the tenants.</label>
@@ -1456,18 +1469,20 @@ function vSettings(){
     <div><button class="btn bad" id="clrBtn" type="button">Clear test data</button></div>
     <p class="small muted">To remove one tenant or one payment only, open the tenant and use Delete.</p></section>`:""}`;
   restoreForms();
-  $("#fSet").onsubmit=async e=>{ e.preventDefault();
+  const se=$("#setEdit"); if(se) se.onclick=()=>{ S.setEdit=true; draw(); };
+  const sc=$("#setCancel"); if(sc) sc.onclick=()=>{ S.setEdit=false; delete keep.fSet; draw(); };
+  const fs=$("#fSet"); if(fs) fs.onsubmit=async e=>{ e.preventDefault(); const sv=$("#setSave"); if(sv.disabled) return; sv.disabled=true; sv.textContent="Saving…";
     const accounts=acc.map((a,i)=>({channel:$("#aC"+i).value.trim(),name:$("#aN"+i).value.trim(),number:$("#aU"+i).value.trim()})).filter(a=>a.channel||a.name||a.number);
     const { error }=await sb.from("settings").update({company:$("#sCo").value.trim()||"EHI",vat_rate:Number($("#sVat").value)||0,accounts,notify_email:$("#sMail").value.trim()||null,grace_days:Math.max(0,Math.min(31,Math.round(Number($("#sGrace").value)||0))),updated_at:new Date().toISOString()}).eq("id",1);
-    if(error) return toast(errMsg(error)); delete keep.fSet; await refresh(); toast("Settings saved"); };
-  $("#mailTest").onclick=async()=>{ const m=$("#mailMsg"); if(($("#sMail").value.trim()||"")!==(S.settings.notify_email||"")){ m.textContent="Save settings first, then send the test."; return; }
+    if(error){ sv.disabled=false; sv.textContent="Save settings"; return toast(errMsg(error)); } delete keep.fSet; S.setEdit=false; await refresh(); toast("Settings saved"); };
+  const mt=$("#mailTest"); if(mt) mt.onclick=async()=>{ const m=$("#mailMsg"); if(!S.settings.notify_email){ m.textContent="Add the alert email first. Tap Edit settings."; return; }
     m.textContent="Sending…"; try{ const r=await fnCall("notify-payment",{test:true}); m.textContent=r.sent?`Sent to ${r.to.join(", ")}. Check the inbox and spam folder.`:(r.skipped||"Not sent"); }catch(err){ m.textContent=errMsg(err); } };
   const cb=$("#clrBtn"); if(cb) cb.onclick=async()=>{ if($("#clrTxt").value.trim()!=="DELETE") return toast("Type DELETE in the box to confirm");
     const scope=(app.querySelector('input[name=clr]:checked')||{}).value; cb.disabled=true; cb.textContent="Clearing…";
     const { data, error }=await sb.rpc("clear_test_data",{p_scope:scope});
     if(error){ cb.disabled=false; cb.textContent="Clear test data"; return toast(errMsg(error)); }
     await removeFiles(data&&data.receipts); await refresh(); toast(`Cleared ${data.payments} payments${scope==="everything"?` and ${data.tenants} tenants`:""}`); };
-  $("#qrUp").onclick=async()=>{ const f=$("#qrFile").files[0]; if(!f) return toast("Choose an image first");
+  const qu=$("#qrUp"); if(qu) qu.onclick=async()=>{ const f=$("#qrFile").files[0]; if(!f) return toast("Choose an image first");
     const path=`ehi-qr-${Date.now()}.${(f.name.split(".").pop()||"png").toLowerCase()}`;
     const up=await sb.storage.from("qr").upload(path,f,{contentType:f.type}); if(up.error) return toast(errMsg(up.error));
     const { error }=await sb.from("settings").update({qr_path:path}).eq("id",1); if(error) return toast(errMsg(error));
@@ -1480,6 +1495,8 @@ async function onClick(e){
   if(img && img.src && !b){ showDialog(`<img src="${esc(img.src)}" alt="Receipt">`); return; }
   if(tr && !b){ openStatement(tr.dataset.stmt); return; }
   if(!b) return;
+  if(b.dataset.cancel){ closeDialog(); return; }
+  if(b.dataset.clear){ const f=b.closest("form"); if(f){ delete keep[f.id]; S.recordFor=null; draw(); toast("Cleared"); } return; }
   if(b.dataset.go){ S.tab=b.dataset.go; draw(); return; }
   if(b.dataset.copy!==undefined){ try{ await navigator.clipboard.writeText(b.dataset.copy); toast("Copied"); }catch(err){ toast("Select the number to copy"); } return; }
   if(b.dataset.editT){ tenantForm(b.dataset.editT); return; }
