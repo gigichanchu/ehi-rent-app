@@ -50,15 +50,17 @@ main{padding:20px 24px 60px;display:flex;flex-direction:column;gap:20px;min-widt
 .side button:hover{background:var(--sunk)}
 .side button[aria-current="page"]{background:var(--accent-soft);color:var(--accent)}
 .side .count{display:inline-block;min-width:20px;padding:0 6px;border-radius:999px;background:var(--warn);color:#fff;font-size:12px;text-align:center}
-#menuBtn{display:none}
+#menuBtn{display:inline-flex}
+body.side-hidden .shell{grid-template-columns:minmax(0,1fr)}
+body.side-hidden .side{display:none}
 .scrim{display:none}
 @media (max-width:900px){
   .shell{grid-template-columns:minmax(0,1fr)}
   .side{position:fixed;left:0;top:0;bottom:0;height:100vh;width:270px;z-index:40;transform:translateX(-105%);transition:transform .2s ease;box-shadow:0 0 24px rgba(0,0,0,.25);padding-top:16px}
   body.nav-open .side{transform:none}
   body.nav-open .scrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:35}
-  #menuBtn{display:inline-flex}
   main{padding:16px 14px 60px}
+  body.side-hidden .side{display:block}
   table.fixed{width:1080px;max-width:none}
   .who #who{display:none}
   .brand b{font-size:16px}
@@ -487,7 +489,11 @@ function draw(live){
   hydrateImages();
 }
 $("#side").addEventListener("click",e=>{ const b=e.target.closest("button[data-tab]"); if(b){ S.tab=b.dataset.tab; for(const k in keep) delete keep[k]; document.body.classList.remove("nav-open"); draw(); scrollTo(0,0);} });
-$("#menuBtn").onclick=()=>document.body.classList.toggle("nav-open");
+const wide=()=>matchMedia("(min-width:901px)").matches;
+const syncMenuBtn=()=>{ $("#menuBtn").textContent = wide() ? (document.body.classList.contains("side-hidden")?"☰ Show menu":"☰ Hide menu") : "☰ Menu"; };
+try{ if(localStorage.getItem("ehiSideHidden")==="1") document.body.classList.add("side-hidden"); }catch(e){}
+$("#menuBtn").onclick=()=>{ if(wide()){ const h=document.body.classList.toggle("side-hidden"); try{ localStorage.setItem("ehiSideHidden",h?"1":"0"); }catch(e){} syncMenuBtn(); } else document.body.classList.toggle("nav-open"); };
+addEventListener("resize",syncMenuBtn); syncMenuBtn();
 $("#scrim").onclick=()=>document.body.classList.remove("nav-open");
 const setHdrH=()=>document.documentElement.style.setProperty("--hdr-h",($("#hdr").offsetHeight||62)+"px"); addEventListener("resize",setHdrH);
 async function hydrateImages(root=document){
