@@ -624,6 +624,7 @@ function vPay(){
         <div class="spread"><b>${esc(a.channel)}</b>${a.number?`<button class="btn sm" type="button" data-copy="${esc(a.number)}">Copy number</button>`:""}</div>
         ${q?`<button type="button" class="qrbtn" data-qrbig="${esc(q)}" data-qrname="${esc(a.channel)}" aria-label="Show ${esc(a.channel)} QR bigger"><img class="qr" src="${esc(q)}" alt="${esc(a.channel)} QR code"></button>`:""}
         <div>${esc(a.name)} · <span class="num">${esc(a.number)}</span></div>
+        ${/gcash|maya/i.test(a.channel)?"":`<p class="small">To send from another bank or from GCash or Maya: choose <b>InstaPay</b> or <b>Bank transfer</b>, pick <b>${esc(String(a.channel).replace(/\s*\(.*\)\s*/,"")||"our bank")}</b> as the receiving bank, then type the account number and name above.</p>`}
         ${q?`<div class="row"><button class="btn sm primary" type="button" data-saveqr="${esc(q)}" data-qrname="EHI-${esc(String(a.channel).replace(/\W+/g,"-"))}-QR">Save QR</button></div><p class="small muted">${howToPay(a.channel)}</p>`:""}
       </div>`; }).join(""):`<div class="small muted">Account details not yet set.</div>`}
       ${qrUrl()?`<div class="paycard"><b>All-in-one QR</b><button type="button" class="qrbtn" data-qrbig="${esc(qrUrl())}" data-qrname="QR Ph"><img class="qr" src="${esc(qrUrl())}" alt="EHI payment QR code"></button><div class="row"><button class="btn sm primary" type="button" data-saveqr="${esc(qrUrl())}" data-qrname="EHI-QR">Save QR</button></div><p class="small muted">Works with GCash, Maya, and most bank apps.</p></div>`:""}
