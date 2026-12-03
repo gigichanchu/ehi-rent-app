@@ -131,6 +131,8 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--sunk)}
 .qactions{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}
 .paybox{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px}
 @media (max-width:760px){.paybox{grid-template-columns:1fr}.qitem{grid-template-columns:1fr}}
+.receipt{border:1px solid var(--line);border-top:6px solid var(--accent);border-radius:10px;padding:16px;background:#fff;color:#111}
+body.print-area .receipt{border-width:1px}
 .paycard{border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--surface)}
 .qrbtn{border:0;background:transparent;padding:0;cursor:zoom-in;align-self:flex-start}
 .qrbtn img.qr{max-width:200px}
@@ -589,7 +591,7 @@ async function savePayment(e, tid, office){
     for(const k in keep) delete keep[k];
     toast(office?(chan==="Cash"?"Cash payment saved and verified":"Payment saved. It is in the Verify queue."):"Payment sent to EHI. Status: for checking");
     await loadAll(); if(!office) S.tab="statement"; draw();
-    if(office && chan==="Cash"){ const p=S.payments.filter(x=>x.tenant_id===tid).sort((a,b)=>(b.created_at||"").localeCompare(a.created_at||""))[0]; if(p) sendDialog(tid,"Send payment confirmation","Payment received",paymentMessage(p)); }
+    if(office && chan==="Cash"){ const p=S.payments.filter(x=>x.tenant_id===tid).sort((a,b)=>(b.created_at||"").localeCompare(a.created_at||""))[0]; if(p) receiptDialog(p.id); }
   }catch(err){ toast(errMsg(err)); btn.disabled=false; btn.textContent=label; }
 }
 
@@ -679,8 +681,8 @@ function statementHTML(tid){
   </section>
   ${invList(tid)}
   <section class="panel"><h3>Payments</h3>
-    ${pays.length?`<div class="tbl"><table><thead><tr><th>Paid on</th><th>For</th><th>Mode</th><th>Reference</th><th class="r">Amount</th><th>Status</th>${isManager()?"<th></th>":""}</tr></thead><tbody>
-    ${pays.slice().sort((a,b)=>b.paid_at.localeCompare(a.paid_at)).map(p=>`<tr><td>${fmtDT(p.paid_at)}</td><td class="small">${coverText(p)}</td><td>${esc(p.channel)}</td><td class="num">${esc(p.ref_no||"")}${p.receipt_path&&isOffice()?` <button class="btn sm" data-viewrc="${esc(p.receipt_path)}" type="button">Proof</button>`:""}</td><td class="r num">${peso(paidAmt(p))}</td><td>${statusPill(p.status)}${p.reject_reason?`<div class="small muted">${esc(p.reject_reason)}</div>`:""}</td>${isManager()?`<td><button class="btn sm bad" data-delpay="${p.id}" type="button">Delete</button></td>`:""}</tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments yet.</div>`}
+    ${pays.length?`<div class="tbl"><table><thead><tr><th>Paid on</th><th>Receipt</th><th>For</th><th>Mode</th><th>Reference</th><th class="r">Amount</th><th>Status</th>${isManager()?"<th></th>":""}</tr></thead><tbody>
+    ${pays.slice().sort((a,b)=>b.paid_at.localeCompare(a.paid_at)).map(p=>`<tr><td>${fmtDT(p.paid_at)}</td><td>${p.status==="verified"&&p.ar_no?`<button class="btn sm" data-receipt="${p.id}" type="button">${esc(p.ar_no)}</button>`:'<span class="small muted">–</span>'}</td><td class="small">${coverText(p)}</td><td>${esc(p.channel)}</td><td class="num">${esc(p.ref_no||"")}${p.receipt_path&&isOffice()?` <button class="btn sm" data-viewrc="${esc(p.receipt_path)}" type="button">Proof</button>`:""}</td><td class="r num">${peso(paidAmt(p))}</td><td>${statusPill(p.status)}${p.reject_reason?`<div class="small muted">${esc(p.reject_reason)}</div>`:""}</td>${isManager()?`<td><button class="btn sm bad" data-delpay="${p.id}" type="button">Delete</button></td>`:""}</tr>`).join("")}</tbody></table></div>`:`<div class="small muted">No payments yet.</div>`}
   </section>
   ${mv.length?`<section class="panel"><h3>Deposit refunds and forfeits</h3><div class="tbl"><table><thead><tr><th>Date</th><th>Type</th><th class="r">Amount</th><th>Note</th></tr></thead><tbody>
     ${mv.map(m=>`<tr><td>${fmtDate(m.moved_on)}</td><td>${m.kind==="refund"?"Refunded to tenant":"Forfeited to EHI"}</td><td class="r num">${peso(m.amount)}</td><td class="small">${esc(m.note)}</td></tr>`).join("")}</tbody></table></div></section>`:""}`;
@@ -777,7 +779,7 @@ function vVerify(){
     </div></article>`).join(""):`<div class="empty">All caught up. No payments waiting.</div>`}</div>
   <section class="panel"><h3>Recently checked</h3>
   ${recent.length?`<div class="tbl"><table><thead><tr><th>Tenant</th><th>For</th><th>Reference</th><th class="r">Amount</th><th>Status</th><th>Checked by</th><th></th></tr></thead><tbody>
-  ${recent.map(p=>`<tr><td>${esc(tName(p.tenant_id))}</td><td class="small">${coverText(p)}</td><td class="num">${esc(p.ref_no)}</td><td class="r num">${peso(paidAmt(p))}</td><td>${statusPill(p.status)}</td><td class="small">${esc(who(p.verified_by))}<br>${fmtDT(p.verified_at)}</td><td><div class="row" style="flex-wrap:nowrap">${p.status==="verified"?`<button class="btn sm" data-send="${p.id}" type="button">Send</button>`:""}<button class="btn sm" data-undo="${p.id}" type="button">Undo</button>${isManager()?`<button class="btn sm bad" data-delpay="${p.id}" type="button">Delete</button>`:""}</div></td></tr>`).join("")}
+  ${recent.map(p=>`<tr><td>${esc(tName(p.tenant_id))}</td><td class="small">${coverText(p)}</td><td class="num">${esc(p.ref_no)}</td><td class="r num">${peso(paidAmt(p))}</td><td>${statusPill(p.status)}</td><td class="small">${esc(who(p.verified_by))}<br>${fmtDT(p.verified_at)}</td><td><div class="row" style="flex-wrap:nowrap">${p.status==="verified"?`<button class="btn sm" data-send="${p.id}" type="button">Send</button>`:""}${p.status==="verified"&&p.ar_no?`<button class="btn sm" data-receipt="${p.id}" type="button">${esc(p.ar_no)}</button>`:""}<button class="btn sm" data-undo="${p.id}" type="button">Undo</button>${isManager()?`<button class="btn sm bad" data-delpay="${p.id}" type="button">Delete</button>`:""}</div></td></tr>`).join("")}
   </tbody></table></div>`:`<div class="small muted">Nothing checked yet.</div>`}</section>`;
   $("#dlPend").onclick=()=>csv(`EHI-for-bank-check-${todayPH()}.csv`,[["Code","Tenant","Stall","For","Channel","Reference","Amount","Paid on"]].concat(pend.map(p=>[tCode(p.tenant_id),tName(p.tenant_id),tStall(p.tenant_id),coverText(p),p.channel,p.ref_no,p.amount,fmtDT(p.paid_at)])));
 }
@@ -930,7 +932,61 @@ function sendDialog(tid, title, subject, body, onSent){
 }
 function paymentMessage(p){
   const t=T(p.tenant_id);
-  return `Hi ${t.full_name||""}, ${S.settings.company||"EHI"} received your payment.\n\nTenant code: ${t.code}\nStall: ${t.stall_no}\nAmount: ${peso(paidAmt(p))}\nFor: ${coverText(p)}\nChannel: ${p.channel}\nReference: ${p.ref_no||"-"}\nDate paid: ${fmtDT(p.paid_at)}\n\nThis is an acknowledgment. Your VAT invoice is issued at month end. Thank you!`;
+  return `Hi ${t.full_name||""}, ${S.settings.company||"EHI"} received your payment.\n\n${p.ar_no?`Acknowledgement Receipt no.: ${p.ar_no}\n`:""}Tenant code: ${t.code}\nStall: ${t.stall_no}\nAmount: ${peso(paidAmt(p))}\nFor: ${coverText(p)}\nChannel: ${p.channel}\nReference: ${p.ref_no||"-"}\nDate paid: ${fmtDT(p.paid_at)}\n\nThis is an acknowledgment. Your VAT invoice is issued at month end. Thank you!`;
+}
+/* ===== Acknowledgement receipt ===== */
+function pesoWords(n){
+  const a=["","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"], tens=["","","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
+  const h=x=>x<20?a[x]:x<100?tens[Math.floor(x/10)]+(x%10?"-"+a[x%10]:""):a[Math.floor(x/100)]+" hundred"+(x%100?" "+h(x%100):"");
+  const w=x=>{ if(x===0) return "zero"; const parts=[[1e9,"billion"],[1e6,"million"],[1e3,"thousand"]]; let out=[]; for(const [v,l] of parts){ if(x>=v){ out.push(h(Math.floor(x/v))+" "+l); x%=v; } } if(x) out.push(h(x)); return out.join(" "); };
+  const whole=Math.floor(Number(n)+1e-9), cents=Math.round((Number(n)-whole)*100);
+  const s=w(whole)+" pesos"+(cents?` and ${String(cents).padStart(2,"0")}/100`:" only"); return s.charAt(0).toUpperCase()+s.slice(1);
+}
+function receiptRows(p){ const t=T(p.tenant_id); return [
+  ["Received from",`${t.full_name||""}${t.store_name?` (${t.store_name})`:""}`],["Stall and code",`Stall ${t.stall_no} · ${t.code}`],
+  ["Amount",peso(paidAmt(p))],["Amount in words",pesoWords(paidAmt(p))],["Payment for",coverText(p)],
+  ["Paid through",`${p.channel==="Deposit"?"Security deposit applied":p.channel}${p.channel==="Check"&&p.check_no?` · check ${p.check_no} ${p.check_bank||""}`:""}`],
+  ["Reference no.",p.ref_no||"–"],["Date paid",fmtDT(p.paid_at)],["Received by",who(p.verified_by)||who(p.submitted_by)||""]].filter(([,v])=>v!==""); }
+function receiptHTML(p){
+  const co=S.settings.company||"EHI";
+  return `<div class="receipt" id="rcpt"><div class="spread"><div><b style="font-size:18px">${esc(co)}</b><div class="small muted">Stall rentals</div></div><div style="text-align:right"><div class="small muted">ACKNOWLEDGEMENT RECEIPT</div><b class="num" style="font-size:18px">${esc(p.ar_no||"Pending")}</b></div></div>
+    <table class="lookup" style="margin-top:12px"><tbody>${receiptRows(p).map(([k,v])=>`<tr><td class="small muted" style="width:38%">${k}</td><td><b>${esc(v)}</b></td></tr>`).join("")}</tbody></table>
+    <p class="small muted" style="margin-top:10px">This acknowledges payment received. It is not an official receipt or VAT invoice. The VAT invoice is issued at month end.</p></div>`;
+}
+function receiptPng(p){
+  const rows=receiptRows(p), co=S.settings.company||"EHI", W=900, lh=46, H=230+rows.length*lh+110;
+  const c=document.createElement("canvas"); c.width=W; c.height=H; const g=c.getContext("2d");
+  g.fillStyle="#fff"; g.fillRect(0,0,W,H); g.fillStyle="#0f6e5c"; g.fillRect(0,0,W,12);
+  g.fillStyle="#111"; g.font="bold 34px Arial"; g.fillText(co,40,70); g.font="20px Arial"; g.fillStyle="#666"; g.fillText("Stall rentals",40,100);
+  g.textAlign="right"; g.font="18px Arial"; g.fillText("ACKNOWLEDGEMENT RECEIPT",W-40,62); g.fillStyle="#111"; g.font="bold 32px Arial"; g.fillText(p.ar_no||"Pending",W-40,100); g.textAlign="left";
+  g.strokeStyle="#ddd"; g.beginPath(); g.moveTo(40,130); g.lineTo(W-40,130); g.stroke();
+  let y=180; const fit=(txt,max,font)=>{ g.font=font; let t=String(txt); while(g.measureText(t).width>max && t.length>4) t=t.slice(0,-2); return t===String(txt)?t:t+"…"; };
+  rows.forEach(([k,v])=>{ g.fillStyle="#666"; g.font="20px Arial"; g.fillText(k,40,y); g.fillStyle="#111"; g.fillText(fit(v,W-360-40,k==="Amount"?"bold 26px Arial":"bold 21px Arial"),360,y); g.strokeStyle="#eee"; g.beginPath(); g.moveTo(40,y+16); g.lineTo(W-40,y+16); g.stroke(); y+=lh; });
+  g.fillStyle="#666"; g.font="17px Arial"; g.fillText("This acknowledges payment received. It is not an official receipt or VAT invoice.",40,y+30); g.fillText("The VAT invoice is issued at month end. Thank you!",40,y+56);
+  return new Promise(r=>c.toBlob(r,"image/png"));
+}
+function receiptDialog(pid){
+  const p=S.payments.find(x=>x.id===pid); if(!p) return; const t=T(p.tenant_id);
+  if(p.status!=="verified"){ toast("The receipt is issued once the payment is verified"); return; }
+  const office=isOffice(); const fname=`${p.ar_no||"receipt"}-${t.code}.png`;
+  const handle=String(t.messenger||"").trim().replace(/^https?:\/\/(www\.)?(m\.me|facebook\.com|messenger\.com\/t)\//i,"").replace(/^@/,"").replace(/\/$/,"");
+  showDialog(`<h3>Acknowledgement receipt</h3>${receiptHTML(p)}
+    <div class="row no-print" style="margin-top:12px">
+      ${office?`<button class="btn primary" type="button" id="rcFb">Send by Messenger</button>`:""}
+      <button class="btn" type="button" id="rcSave">Save as picture</button>
+      <button class="btn" type="button" id="rcPrint">Print or PDF</button>
+      ${office?`<button class="btn" type="button" data-send="${p.id}">Other ways to send</button>`:""}
+    </div>
+    ${office?`<p class="small muted" style="margin-top:8px">${handle?`Messenger opens ${esc(t.full_name)}'s chat. On a phone, pick Messenger in the share list to send the receipt picture. On a computer, the picture saves first, then attach it in the chat and paste the message.`:`Add ${esc(t.full_name)}'s Messenger name in Edit tenant so Messenger opens their chat directly.`}</p>`:""}`);
+  const save=async()=>{ const b=await receiptPng(p); const u=URL.createObjectURL(b); const a=document.createElement("a"); a.href=u; a.download=fname; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),4000); };
+  $("#rcSave").onclick=async()=>{ await save(); toast("Receipt picture saved"); };
+  $("#rcPrint").onclick=()=>{ $("#printArea").innerHTML=receiptHTML(p); document.body.classList.add("print-area"); window.print(); setTimeout(()=>document.body.classList.remove("print-area"),500); };
+  const fb=$("#rcFb"); if(fb) fb.onclick=async()=>{
+    const msg=paymentMessage(p); try{ await navigator.clipboard.writeText(msg); }catch(e){}
+    const blob=await receiptPng(p); const file=new File([blob],fname,{type:"image/png"});
+    if(navigator.canShare && navigator.canShare({files:[file]})){ try{ await navigator.share({files:[file],text:msg,title:"Acknowledgement receipt "+(p.ar_no||"")}); toast("Sent"); return; }catch(e){ if(e&&e.name==="AbortError") return; } }
+    await save(); if(handle) window.open(`https://m.me/${encodeURIComponent(handle)}`,"_blank"); else window.open("https://www.messenger.com/","_blank");
+    toast("Receipt picture saved and message copied. In Messenger, attach the picture and paste the message."); };
 }
 function invoiceMessage(i){
   const t=T(i.tenant_id);
@@ -1361,7 +1417,7 @@ function vReports(){
       const totl=["","","All tenants","",""]; Y.tot.m.forEach((v,i)=>{ totl.push(v); if((i+1)%3===0) totl.push(Y.tot.q[(i+1)/3-1]); }); totl.push(Y.tot.y,Y.tot.bal,Y.tot.depReq,Y.tot.depHeld,Y.tot.depDue);
       wb["Tenant by month "+from.slice(0,4)]=[head].concat(Y.rows.map(line)).concat([totl]); }
     wb["Per tenant"]=[["Code","Tenant","Store","Stall","Mobile","Plan","Rate","Late periods today","Rent periods paid","Rent periods in period","Collected","For checking","Rent due now","Electricity due","Water due","VAT due","Deposit due","Other due","Total due","Deposit held"]].concat(rows.map(x=>[x.t.code,x.t.full_name,x.t.store_name,x.t.stall_no,x.t.mobile,PLAN[x.t.plan],Number(x.t.rate),lateInfo(x.t.id).n,x.periods-x.unpaid,x.periods,r2(x.collected),r2(x.pending),x.d.rent.amount,x.d.e.due,x.d.w.due,x.d.v.due,x.d.d.due,x.d.o.due,x.d.total,depositHeld(x.t.id)]));
-    wb["Transactions"]=[["Paid on","Code","Tenant","Stall","For","Mode","Reference","Check no.","Check bank","Check date","Amount","Status","Collected by","Checked by","Deposited on","Deposit bank","Slip no.","Note"]].concat(F.ps.map(p=>[fmtDT(p.paid_at),tCode(p.tenant_id),tName(p.tenant_id),tStall(p.tenant_id),coverText(p),p.channel,p.ref_no||"",p.check_no||"",p.check_bank||"",p.check_date||"",paidAmt(p),p.status,collectorOf(p),who(p.verified_by),p.deposited_on||"",p.deposit_bank||"",p.deposit_ref||"",p.note||""]));
+    wb["Transactions"]=[["Paid on","AR no.","Code","Tenant","Stall","For","Mode","Reference","Check no.","Check bank","Check date","Amount","Status","Collected by","Checked by","Deposited on","Deposit bank","Deposit note","Note"]].concat(F.ps.map(p=>[fmtDT(p.paid_at),p.ar_no||"",tCode(p.tenant_id),tName(p.tenant_id),tStall(p.tenant_id),coverText(p),p.channel,p.ref_no||"",p.check_no||"",p.check_bank||"",p.check_date||"",paidAmt(p),p.status,collectorOf(p),who(p.verified_by),p.deposited_on||"",p.deposit_bank||"",p.deposit_ref||"",p.note||""]));
     const inv=S.invoices.filter(i=>inRange(i.issued_on));
     wb["VAT invoices"]=[["Date","Code","Tenant","Invoice no.","Treatment","VATable sales","VAT","Total"]].concat(inv.map(i=>[i.issued_on,tCode(i.tenant_id),tName(i.tenant_id),i.invoice_no||"",VAT_MODE[i.vat_mode],Number(i.vatable),Number(i.vat),Number(i.total)]));
     if(showExp) wb["Expenses"]=[["Date","Category","Paid to","Reference","Amount","Note"]].concat(F.exps.map(x=>[x.spent_on,x.category,x.payee,x.ref_no,Number(x.amount),x.note||""]));
@@ -1537,6 +1593,7 @@ async function onClick(e){
   if(b.dataset.go){ S.tab=b.dataset.go; draw(); return; }
   if(b.dataset.copy!==undefined){ try{ await navigator.clipboard.writeText(b.dataset.copy); toast("Copied"); }catch(err){ toast("Select the number to copy"); } return; }
   if(b.dataset.editT){ tenantForm(b.dataset.editT); return; }
+  if(b.dataset.receipt){ receiptDialog(b.dataset.receipt); return; }
   if(b.dataset.send){ const p=S.payments.find(x=>x.id===b.dataset.send); if(p) sendDialog(p.tenant_id,"Send payment confirmation","Payment received",paymentMessage(p)); return; }
   if(b.dataset.invsend){ const i=S.invoices.find(x=>x.id===b.dataset.invsend); if(i) sendDialog(i.tenant_id,"Send invoice details","VAT invoice "+(i.invoice_no||""),invoiceMessage(i),async via=>{ if(canExpense()) await sb.from("invoices").update({sent_via:via,sent_at:new Date().toISOString()}).eq("id",i.id); }); return; }
   if(b.dataset.delinv){ if(b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Tap again to delete"; return; }
@@ -1559,7 +1616,7 @@ async function onClick(e){
     const { error }=await sb.from("payments").update(b.dataset.rej?{status:"rejected",reject_reason:reason.trim()}:{status:"verified"}).eq("id",id);
     if(error){ b.disabled=false; return toast(errMsg(error)); }
     toast(b.dataset.rej?"Rejected":"Marked verified"); await refresh();
-    if(b.dataset.ver){ const p=S.payments.find(x=>x.id===id); if(p) sendDialog(p.tenant_id,"Send payment confirmation","Payment received",paymentMessage(p)); }
+    if(b.dataset.ver){ const p=S.payments.find(x=>x.id===id); if(p) receiptDialog(p.id); }
     return;
   }
   if(b.dataset.undo){ const { error }=await sb.from("payments").update({status:"pending"}).eq("id",b.dataset.undo); if(error) return toast(errMsg(error)); toast("Moved back to checking"); refresh(); return; }
