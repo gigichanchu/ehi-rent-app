@@ -948,17 +948,16 @@ function receiptRows(p){ const t=T(p.tenant_id); return [
   ["Paid through",`${p.channel==="Deposit"?"Security deposit applied":p.channel}${p.channel==="Check"&&p.check_no?` · check ${p.check_no} ${p.check_bank||""}`:""}`],
   ["Reference no.",p.ref_no||"–"],["Date paid",fmtDT(p.paid_at)],["Received by",who(p.verified_by)||who(p.submitted_by)||""]].filter(([,v])=>v!==""); }
 function receiptHTML(p){
-  const co=S.settings.company||"EHI";
-  return `<div class="receipt" id="rcpt"><div class="spread"><div><b style="font-size:18px">${esc(co)}</b><div class="small muted">Stall rentals</div></div><div style="text-align:right"><div class="small muted">ACKNOWLEDGEMENT RECEIPT</div><b class="num" style="font-size:18px">${esc(p.ar_no||"Pending")}</b></div></div>
+  return `<div class="receipt" id="rcpt"><div class="spread"><div><b style="font-size:18px">ACKNOWLEDGEMENT RECEIPT</b><div class="small muted">Boni District</div></div><div style="text-align:right"><div class="small muted">No.</div><b class="num" style="font-size:18px">${esc(p.ar_no||"Pending")}</b></div></div>
     <table class="lookup" style="margin-top:12px"><tbody>${receiptRows(p).map(([k,v])=>`<tr><td class="small muted" style="width:38%">${k}</td><td><b>${esc(v)}</b></td></tr>`).join("")}</tbody></table>
     <p class="small muted" style="margin-top:10px">This acknowledges payment received. It is not an official receipt or VAT invoice. The VAT invoice is issued at month end.</p></div>`;
 }
 function receiptPng(p){
-  const rows=receiptRows(p), co=S.settings.company||"EHI", W=900, lh=46, H=230+rows.length*lh+110;
+  const rows=receiptRows(p), W=900, lh=46, H=230+rows.length*lh+110;
   const c=document.createElement("canvas"); c.width=W; c.height=H; const g=c.getContext("2d");
   g.fillStyle="#fff"; g.fillRect(0,0,W,H); g.fillStyle="#0f6e5c"; g.fillRect(0,0,W,12);
-  g.fillStyle="#111"; g.font="bold 34px Arial"; g.fillText(co,40,70); g.font="20px Arial"; g.fillStyle="#666"; g.fillText("Stall rentals",40,100);
-  g.textAlign="right"; g.font="18px Arial"; g.fillText("ACKNOWLEDGEMENT RECEIPT",W-40,62); g.fillStyle="#111"; g.font="bold 32px Arial"; g.fillText(p.ar_no||"Pending",W-40,100); g.textAlign="left";
+  g.fillStyle="#111"; g.font="bold 34px Arial"; g.fillText("ACKNOWLEDGEMENT RECEIPT",40,70); g.font="20px Arial"; g.fillStyle="#666"; g.fillText("Boni District",40,100);
+  g.textAlign="right"; g.font="18px Arial"; g.fillText("No.",W-40,62); g.fillStyle="#111"; g.font="bold 32px Arial"; g.fillText(p.ar_no||"Pending",W-40,100); g.textAlign="left";
   g.strokeStyle="#ddd"; g.beginPath(); g.moveTo(40,130); g.lineTo(W-40,130); g.stroke();
   let y=180; const fit=(txt,max,font)=>{ g.font=font; let t=String(txt); while(g.measureText(t).width>max && t.length>4) t=t.slice(0,-2); return t===String(txt)?t:t+"…"; };
   rows.forEach(([k,v])=>{ g.fillStyle="#666"; g.font="20px Arial"; g.fillText(k,40,y); g.fillStyle="#111"; g.fillText(fit(v,W-360-40,k==="Amount"?"bold 26px Arial":"bold 21px Arial"),360,y); g.strokeStyle="#eee"; g.beginPath(); g.moveTo(40,y+16); g.lineTo(W-40,y+16); g.stroke(); y+=lh; });
